@@ -26,7 +26,7 @@ case class AXI_PARAMETER(
     AXI_ADDRW   :  Int = 36 ,                               // AXI address 
     AXI_DATAW   :  Int = 256,                               // AXI *data wi    
     AXI_STRBW   :  Int = 32/*AXI_PARAM.AXI_DATAW / 8*/,     // AXI wstrb wi
-    AXI_IDW     :  Int = 14  ,                               // AXI ID width
+    AXI_IDW     :  Int = 18  ,                               // AXI ID width
     AXI_LENW    :  Int = 8  ,                               // AXI a*len wi
     AXI_SIZEW   :  Int = 3/*log2Floor(AXI_PARAM.AXI_DATAW/8)*/,  // AXI a*size w
     AXI_BURSTW  :  Int = 2  ,                               // AXI a*burst 
