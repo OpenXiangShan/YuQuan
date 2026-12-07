@@ -1,0 +1,48 @@
+diff --git a/src/main/scala/AddrMap/AddrMap.scala b/src/main/scala/AddrMap/AddrMap.scala
+--- a/src/main/scala/AddrMap/AddrMap.scala
++++ b/src/main/scala/AddrMap/AddrMap.scala
+@@ -43,6 +43,11 @@
+     val ROW_MSB_1 = ROW_LSB_1 + ROW_WIDTH - 1
+     val ROW_LSB_2 = ROW_LSB_0
+     val ROW_MSB_2 = ROW_MSB_0
++    // MAP3, MSB -> LSB: row,rank,bank,col[9:3],bg,col[2:0].
++    val RANK_LSB_3 = COL_WIDTH + BANK_WIDTH + BG_WIDTH
++    val RANK_MSB_3 = RANK_LSB_3 + RANK_WIDTH - 1
++    val ROW_LSB_3 = RANK_MSB_3 + 1
++    val ROW_MSB_3 = ROW_LSB_3 + ROW_WIDTH - 1
+     val COL_LSB_0 = BANK_WIDTH + BG_WIDTH + 3
+     val COL_MSB_0 = BANK_WIDTH + BG_WIDTH + COL_WIDTH - 1
+ 
+@@ -57,8 +62,12 @@
+     val rdCmdAddr = io.RdCmdFromFilter.bits.addr >> 3
+     val wrCmdAddr = io.WrReqFromFilter.bits.cmd.addr >> 3
+     // Extract rank number
+-    val rdRank = if(RANKS == 1) 0.U else rdCmdAddr(RANK_MSB, RANK_LSB)
+-    val wrRank = if(RANKS == 1) 0.U else wrCmdAddr(RANK_MSB, RANK_LSB)
++    val rdRank = if(RANKS == 1) 0.U else Mux(MEM_ADDR_MAP === 3.U,
++        rdCmdAddr(RANK_MSB_3, RANK_LSB_3),
++        rdCmdAddr(RANK_MSB, RANK_LSB))
++    val wrRank = if(RANKS == 1) 0.U else Mux(MEM_ADDR_MAP === 3.U,
++        wrCmdAddr(RANK_MSB_3, RANK_LSB_3),
++        wrCmdAddr(RANK_MSB, RANK_LSB))
+     rdCmdSplit.rank := rdRank
+     wrCmdSplit.rank := wrRank
+     // Extract row,col,bg,bank number
+@@ -78,7 +87,7 @@
+             rdCmdSplit.bg := rdCmdAddr(COL_WIDTH+BANK_WIDTH+BG_WIDTH-1, COL_WIDTH+BANK_WIDTH)
+             rdCmdSplit.bank := rdCmdAddr(COL_WIDTH+BANK_WIDTH-1, COL_WIDTH)
+         }.elsewhen(MEM_ADDR_MAP === 3.U){
+-            rdCmdSplit.row  := rdCmdAddr(BANK_WIDTH+BG_WIDTH+COL_WIDTH+ROW_WIDTH-1,BANK_WIDTH+BG_WIDTH+COL_WIDTH)
++            rdCmdSplit.row  := rdCmdAddr(ROW_MSB_3, ROW_LSB_3)
+             rdCmdSplit.col  := Cat(rdCmdAddr(BG_WIDTH+COL_WIDTH-1,3+BG_WIDTH),rdCmdAddr(2,0))
+             rdCmdSplit.bg   := rdCmdAddr(3+BG_WIDTH-1,3)
+             rdCmdSplit.bank := rdCmdAddr(BG_WIDTH+COL_WIDTH+BANK_WIDTH-1,BG_WIDTH+COL_WIDTH)
+@@ -102,7 +111,7 @@
+             wrCmdSplit.bg  := wrCmdAddr(COL_WIDTH+BANK_WIDTH+BG_WIDTH-1, COL_WIDTH+BANK_WIDTH)
+             wrCmdSplit.bank := wrCmdAddr(COL_WIDTH+BANK_WIDTH-1, COL_WIDTH)
+         }.elsewhen(MEM_ADDR_MAP === 3.U){
+-            wrCmdSplit.row  := wrCmdAddr(BANK_WIDTH+BG_WIDTH+COL_WIDTH+ROW_WIDTH-1,BANK_WIDTH+BG_WIDTH+COL_WIDTH)
++            wrCmdSplit.row  := wrCmdAddr(ROW_MSB_3, ROW_LSB_3)
+             wrCmdSplit.col  := Cat(wrCmdAddr(BG_WIDTH+COL_WIDTH-1,3+BG_WIDTH),wrCmdAddr(2,0))
+             wrCmdSplit.bg   := wrCmdAddr(3+BG_WIDTH-1,3)
+             wrCmdSplit.bank := wrCmdAddr(BG_WIDTH+COL_WIDTH+BANK_WIDTH-1,BG_WIDTH+COL_WIDTH)
