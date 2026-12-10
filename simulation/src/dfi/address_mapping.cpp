@@ -141,11 +141,11 @@ parsed_mapping parse_order(std::string_view value, const std::string& path, uint
 parsed_mapping default_mapping() {
     parsed_mapping mapping{};
     mapping.entries = {{
-        {address_field::kRow, 4U, 13U},
+        {address_field::kRow, 0U, 16U},
+        {address_field::kRank, 0U, 1U},
         {address_field::kBank, 0U, 2U},
-        {address_field::kBg, 1U, 1U},
-        {address_field::kRow, 0U, 4U},
         {address_field::kCol, 0U, 7U},
+        {address_field::kBg, 0U, 2U},
         {address_field::kChannel, 0U, 1U},
     }};
     mapping.count = 6U;
@@ -189,6 +189,7 @@ address_mapping_config compile_mapping(const parsed_mapping& mapping, uint64_t r
 
     if (packed_bits < 64U - kCachelineShift) {
         const uint64_t address_space_bytes = 1ULL << (packed_bits + kCachelineShift);
+        config.address_space_bytes = address_space_bytes;
         if (address_space_bytes > ram_size_bytes) {
             std::cerr << "[DDR4] warning: address mapping covers " << address_space_bytes
                       << " bytes, larger than virtual RAM " << ram_size_bytes << " bytes\n";
@@ -222,7 +223,7 @@ address_mapping_config load_address_mapping_config(uint64_t default_ram_size_byt
 
     const char* path_env = std::getenv("MC_ADDRESS_MAPPING");
     const bool path_overridden = path_env != nullptr && path_env[0] != '\0';
-    const std::string path = path_overridden ? path_env : "config/address_mapping_yuquan_dual.ini";
+    const std::string path = path_overridden ? path_env : "config/address_mapping_yuquan_dual_rank.ini";
     std::ifstream file(path);
     if (!file.is_open()) {
         if (path_overridden) {

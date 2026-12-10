@@ -27,6 +27,7 @@ struct address_mapping_config {
 
     std::array<address_mapping_op, kMaxOps> ops{};
     uint64_t ram_size_bytes = 0U;
+    uint64_t address_space_bytes = 0U;
     uint8_t op_count = 0U;
 };
 

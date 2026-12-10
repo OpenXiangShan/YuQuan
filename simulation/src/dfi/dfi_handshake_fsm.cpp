@@ -309,6 +309,13 @@ void dfi_handshake_fsm::service_read_return(const dfi_data_sample& in,
     const pending_read_return read = pending_read_returns_.front();
     pending_read_returns_.pop_front();
     if (!ddr4_.query_read_at_row(read.rank, read.bank, read.row, read.col, out.rddata)) {
+        if (fallback_seed_ < 16U) {
+            std::cerr << "[DFI] external RAM read failed at core cycle " << core_cycle_count_
+                      << " rank=" << static_cast<unsigned>(read.rank)
+                      << " bank=" << static_cast<unsigned>(read.bank)
+                      << " row=0x" << std::hex << read.row
+                      << " col=0x" << read.col << std::dec << std::endl;
+        }
         // Keep failures visible to difftest instead of silently returning zeros.
         out.rddata = ddr4_.fallback_read_data(fallback_seed_++);
     }

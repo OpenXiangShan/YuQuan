@@ -17,7 +17,7 @@ package OpenMc
 
 import chisel3._ 
 import chisel3.util._
-import utils._
+import OpenMc.utils._
 
 sealed class RefillPipeIO extends CacheBundle {
     // Interface With MSHR

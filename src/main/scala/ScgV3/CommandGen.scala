@@ -20,7 +20,6 @@ import chisel3.util._
 import chisel3.experimental.FlatIO
 import chisel3.experimental.BundleLiterals._
 import BUNDLE_PARAM._
-import os.stat
 
 class CmdGenArb extends Bundle {
     val actReq  = Bool()

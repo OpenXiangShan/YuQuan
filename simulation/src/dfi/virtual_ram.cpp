@@ -14,7 +14,8 @@ bool virtual_ram::bind_external(uint64_t address_base,
                                 void* context,
                                 read_callback read,
                                 write_callback write) {
-    if (read == nullptr || write == nullptr || size_bytes == 0U) {
+    if (read == nullptr || write == nullptr ||
+        (address_base % kBeatBytes) != 0U || size_bytes < kBeatBytes) {
         return false;
     }
     address_base_ = address_base;
@@ -45,7 +46,8 @@ bool virtual_ram::range_valid(uint64_t byte_address) const {
     if (!ready() || kBeatBytes > size_bytes_ || byte_address < address_base_) {
         return false;
     }
-    return byte_address - address_base_ <= size_bytes_ - kBeatBytes;
+    const uint64_t offset = byte_address - address_base_;
+    return (offset % kBeatBytes) == 0U && offset <= size_bytes_ - kBeatBytes;
 }
 
 uint64_t virtual_ram::offset_of(uint64_t byte_address) const {

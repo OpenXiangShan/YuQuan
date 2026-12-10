@@ -1,17 +1,19 @@
 # YuQuan Simulation Adapter
 
-This directory contains the simulation-only adapter between XiangShan, YuQuan, and difftest. It is kept alongside the YuQuan sources so the controller RTL and its simulation backend can be versioned together.
+This directory contains the C++ DFI memory model, address mapping configs, and difftest build hook for co-simulating YuQuan with XiangShan (supporting both **GSIM** and **Verilator**).
 
-Contents:
+The dual-channel AXI wrapper, synchronous clock-enable bridge, APB auto-initializer, and 2-phase DFI command decoder are implemented in Chisel (`../src/main/scala/sim/YuQuanDualChannel.scala`) and compiled directly with XiangShan instead of stitching pre-generated SystemVerilog.
 
-- `rtl/`: AXI and DFI wrapper RTL.
-- `include/` and `src/dfi/`: DFI model and DPI integration.
-- `config/`: virtual-memory address mappings.
-- `tests/`: standalone DFI unit tests.
+## Contents
 
-The difftest build loads `Makefile.difftest.mk` through its generic `EXTERNAL_MEMORY_BACKEND_MK` hook. The normal XiangShan build sets that hook and the YuQuan paths automatically. `Makefile.difftest.mk` also derives standalone defaults from its own location.
+- `include/` and `src/dfi/`: C++ DFI handshake FSM, DDR4 model, virtual RAM bridge, and DPI/GSIM C entry points (`include/dfi/yuquan_dpi.h`).
+- `config/`: virtual-memory address mapping INI files (`address_mapping_yuquan_dual_rank.ini` is the default MAP3 dual-rank mapping).
+- `tests/`: standalone C++ unit tests.
+- `Makefile.difftest.mk`: C++ backend hook included by `difftest/Makefile` via `EXTERNAL_MEMORY_BACKEND_MK`.
 
-Run the standalone tests from this directory:
+## Standalone Tests
+
+Run the standalone unit tests from this directory:
 
 ```bash
 make test

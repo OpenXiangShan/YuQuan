@@ -1,6 +1,7 @@
 #include "dfi/ddr4_model.h"
 
 #include <algorithm>
+#include <iostream>
 
 namespace dfi {
 namespace {
@@ -8,7 +9,7 @@ namespace {
 constexpr uint64_t kDefaultWl = 10U;
 constexpr uint64_t kMinLatency = 4U;
 constexpr uint64_t kMaxLatency = 64U;
-constexpr uint64_t kDefaultVirtualRamSizeBytes = 16ULL << 30U;
+constexpr uint64_t kDefaultVirtualRamSizeBytes = 32ULL << 30U;
 
 }  // namespace
 
@@ -44,7 +45,42 @@ bool ddr4_model::bind_memory_backend(uint64_t address_base,
                                      void* context,
                                      memory_read_callback read,
                                      memory_write_callback write) {
-    return ram_.bind_external(address_base, size_bytes, context, read, write);
+    uint64_t mapping_limit = address_mapping_.ram_size_bytes;
+    if (address_mapping_.address_space_bytes != 0U &&
+        address_mapping_.address_space_bytes < mapping_limit) {
+        mapping_limit = address_mapping_.address_space_bytes;
+    }
+    if ((address_base % virtual_ram::kBeatBytes) != 0U) {
+        std::cerr << "[DFI] external RAM base=0x" << std::hex << address_base
+                  << " is not aligned to " << std::dec << virtual_ram::kBeatBytes
+                  << " bytes" << std::endl;
+        return false;
+    }
+    if (size_bytes < virtual_ram::kBeatBytes || address_base >= mapping_limit) {
+        std::cerr << "[DFI] external RAM base=0x" << std::hex << address_base
+                  << ", size=0x" << size_bytes << " is outside mapped address limit 0x"
+                  << mapping_limit << std::dec << std::endl;
+        return false;
+    }
+    const uint64_t max_window = mapping_limit - address_base;
+    uint64_t effective_size = size_bytes;
+    if (size_bytes > max_window) {
+        effective_size = max_window;
+        if (effective_size < virtual_ram::kBeatBytes) {
+            std::cerr << "[DFI] external RAM effective window 0x" << std::hex << effective_size
+                      << " at base 0x" << address_base << " (mapped address limit 0x"
+                      << mapping_limit << ") is smaller than one " << std::dec
+                      << virtual_ram::kBeatBytes << "-byte beat" << std::endl;
+            return false;
+        }
+        if (channel_ == 0U) {
+            std::cerr << "[DFI] warning: clamping external RAM size 0x" << std::hex
+                      << size_bytes << " to 0x" << effective_size << " at base 0x"
+                      << address_base << " (mapped address limit 0x" << mapping_limit << ")"
+                      << std::dec << std::endl;
+        }
+    }
+    return ram_.bind_external(address_base, effective_size, context, read, write);
 }
 
 bool ddr4_model::memory_ready() const {

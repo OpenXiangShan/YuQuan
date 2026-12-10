@@ -1,11 +1,22 @@
 /***************************************************************************************
 * Copyright (c) 2026 Beijing Institute of Open Source Chip (BOSC)
 *
-* DiffTest is licensed under Mulan PSL v2.
+* YuQuan is licensed under Mulan PSL v2.
+* You can use this software according to the terms and conditions of the Mulan PSL v2.
+* You may obtain a copy of Mulan PSL v2 at:
+*          http://license.coscl.org.cn/MulanPSL2
+*
+* THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+* EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+* MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+*
+* See the Mulan PSL v2 for more details.
 ***************************************************************************************/
 
 #include "dfi/dfi_handshake_fsm.h"
+#include "dfi/yuquan_dpi.h"
 #include "ram.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -14,10 +25,9 @@
 #include <cstring>
 #include <iostream>
 #include <mutex>
-#include <svdpi.h>
 
 #ifndef YUQUAN_ADDRESS_MAPPING
-#define YUQUAN_ADDRESS_MAPPING "config/address_mapping_yuquan_dual.ini"
+#define YUQUAN_ADDRESS_MAPPING "config/address_mapping_yuquan_dual_rank.ini"
 #endif
 
 #ifndef YUQUAN_DFI_CHANNELS
@@ -44,21 +54,24 @@ enum class dfi_cmd_kind : uint32_t {
   kUnknown,
 };
 
-struct set_default_mapping {
-  set_default_mapping() {
-    if (std::getenv("MC_ADDRESS_MAPPING") == nullptr) {
-      setenv("MC_ADDRESS_MAPPING", YUQUAN_ADDRESS_MAPPING, 0);
-    }
-  }
-};
-
 struct difftest_ram_backend {
   SimMemory *memory = nullptr;
   uint64_t size_bytes = 0U;
 };
 
-set_default_mapping g_default_mapping;
-std::array<dfi::dfi_handshake_fsm, kDfiChannels> g_dfi_fsm;
+std::array<dfi::dfi_handshake_fsm, kDfiChannels> &dfi_fsms() {
+  static struct default_mapping_setter {
+    default_mapping_setter() {
+      if (std::getenv("MC_ADDRESS_MAPPING") == nullptr) {
+        setenv("MC_ADDRESS_MAPPING", YUQUAN_ADDRESS_MAPPING, 0);
+      }
+    }
+  } mapping_setter;
+  (void)mapping_setter;
+  static std::array<dfi::dfi_handshake_fsm, kDfiChannels> fsms;
+  return fsms;
+}
+
 std::array<dfi::dfi_output_drive, kDfiChannels> g_dfi_out{};
 std::array<bool, kDfiChannels> g_preload_done{};
 difftest_ram_backend g_ram_backend;
@@ -81,7 +94,9 @@ uint32_t extract_arg(uint64_t value, uint32_t phase) {
 }
 
 bool backend_range_valid(const difftest_ram_backend *backend, uint64_t offset) {
-  return backend != nullptr && backend->memory != nullptr && dfi::virtual_ram::kBeatBytes <= backend->size_bytes &&
+  return backend != nullptr && backend->memory != nullptr &&
+         (offset % dfi::virtual_ram::kBeatBytes) == 0U &&
+         dfi::virtual_ram::kBeatBytes <= backend->size_bytes &&
          offset <= backend->size_bytes - dfi::virtual_ram::kBeatBytes;
 }
 
@@ -147,23 +162,29 @@ void dispatch_commands(dfi::dfi_handshake_fsm &fsm, uint32_t cmd_valid, uint32_t
   }
 }
 
-} // namespace
-
-extern "C" void dfi_dpi_reset(uint32_t channel) {
-  const size_t index = channel_index(channel);
-  g_dfi_fsm[index].set_channel(static_cast<uint8_t>(index));
-  g_dfi_fsm[index].reset(g_dfi_out[index]);
-  g_preload_done[index] = g_dfi_fsm[index].memory_ready();
+uint64_t pack_u64(uint32_t lo, uint32_t hi) {
+  return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32U);
 }
 
-extern "C" void dfi_dpi_cycle(uint32_t channel, uint32_t frequency, uint32_t ctrlupd_req, uint32_t lp_req,
-                              uint32_t cmd_valid, uint32_t cmd_kind, uint32_t cmd_rank, uint32_t cmd_bank,
-                              uint64_t cmd_arg0, uint64_t cmd_arg1, uint32_t rddata_en, uint32_t wrdata_en,
-                              uint32_t wrdata_mask, const svBitVecVal *wrdata, svBitVecVal *rddata,
-                              uint32_t *rddata_valid, uint32_t *rddata_dbi, uint32_t *ctrlupd_ack,
-                              uint32_t *ctrlupd_ack2, uint32_t *lp_ack) {
+}  // namespace
+
+extern "C" void yuquan_dfi_reset(uint32_t channel) {
   const size_t index = channel_index(channel);
-  auto &fsm = g_dfi_fsm[index];
+  auto &fsm = dfi_fsms()[index];
+  fsm.set_channel(static_cast<uint8_t>(index));
+  fsm.reset(g_dfi_out[index]);
+  g_preload_done[index] = fsm.memory_ready();
+}
+
+extern "C" void yuquan_dfi_cycle(uint32_t channel, uint32_t frequency, uint32_t ctrlupd_req, uint32_t lp_req,
+                                 uint32_t cmd_valid, uint32_t cmd_kind, uint32_t cmd_rank, uint32_t cmd_bank,
+                                 uint64_t cmd_arg0, uint64_t cmd_arg1, uint32_t rddata_en, uint32_t wrdata_en,
+                                 uint32_t wrdata_mask, uint64_t wrdata0, uint64_t wrdata1, uint64_t wrdata2,
+                                 uint64_t wrdata3, uint64_t *rddata0, uint64_t *rddata1, uint64_t *rddata2,
+                                 uint64_t *rddata3, uint32_t *rddata_valid, uint32_t *rddata_dbi,
+                                 uint32_t *ctrlupd_ack, uint32_t *ctrlupd_ack2, uint32_t *lp_ack) {
+  const size_t index = channel_index(channel);
+  auto &fsm = dfi_fsms()[index];
   auto &out = g_dfi_out[index];
   fsm.begin_core_cycle(frequency, ctrlupd_req, lp_req, out);
   dispatch_commands(fsm, cmd_valid, cmd_kind, cmd_rank, cmd_bank, cmd_arg0, cmd_arg1);
@@ -173,15 +194,18 @@ extern "C" void dfi_dpi_cycle(uint32_t channel, uint32_t frequency, uint32_t ctr
   in.wrdata_en = wrdata_en;
   in.wrdata_mask = wrdata_mask;
   if (fsm.needs_write_data()) {
-    for (size_t i = 0U; i < in.wrdata.size(); ++i) {
-      in.wrdata[i] = static_cast<uint32_t>(wrdata[i]);
+    const std::array<uint64_t, 4> wr_words = {wrdata0, wrdata1, wrdata2, wrdata3};
+    for (size_t i = 0U; i < wr_words.size(); ++i) {
+      in.wrdata[i * 2U] = static_cast<uint32_t>(wr_words[i] & 0xFFFFFFFFULL);
+      in.wrdata[i * 2U + 1U] = static_cast<uint32_t>(wr_words[i] >> 32U);
     }
   }
   fsm.end_core_cycle(in, out);
 
-  for (size_t i = 0U; i < out.rddata.size(); ++i) {
-    rddata[i] = out.rddata[i];
-  }
+  *rddata0 = pack_u64(out.rddata[0], out.rddata[1]);
+  *rddata1 = pack_u64(out.rddata[2], out.rddata[3]);
+  *rddata2 = pack_u64(out.rddata[4], out.rddata[5]);
+  *rddata3 = pack_u64(out.rddata[6], out.rddata[7]);
   *rddata_valid = out.rddata_valid;
   *rddata_dbi = out.rddata_dbi;
   *ctrlupd_ack = out.ctrlupd_ack;
@@ -189,8 +213,12 @@ extern "C" void dfi_dpi_cycle(uint32_t channel, uint32_t frequency, uint32_t ctr
   *lp_ack = out.lp_ack;
 }
 
-extern "C" bool yuquan_preload_done() {
+extern "C" bool yuquan_preload_done(void) {
   return std::all_of(g_preload_done.begin(), g_preload_done.end(), [](bool done) { return done; });
+}
+
+extern "C" uint8_t yuquan_preload_done_u8(void) {
+  return yuquan_preload_done() ? 1U : 0U;
 }
 
 extern "C" bool external_memory_backend_bind(uint64_t base_addr) {
@@ -200,10 +228,11 @@ extern "C" bool external_memory_backend_bind(uint64_t base_addr) {
     return false;
   }
 
+  auto &fsms = dfi_fsms();
   g_ram_backend = {simMemory, simMemory->get_size()};
   bool bound_all = true;
   for (size_t channel = 0U; channel < kDfiChannels; ++channel) {
-    auto &fsm = g_dfi_fsm[channel];
+    auto &fsm = fsms[channel];
     fsm.set_channel(static_cast<uint8_t>(channel));
     g_preload_done[channel] =
         fsm.bind_memory_backend(base_addr, g_ram_backend.size_bytes, &g_ram_backend, backend_read, backend_write);
