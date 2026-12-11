@@ -17,7 +17,7 @@ package OpenMc
 
 import chisel3._ 
 import chisel3.util._
-import utils._
+import OpenMc.utils._
 
 abstract class CacheBundle extends Bundle with CacheConst
 abstract class CacheModule extends Module with CacheConst

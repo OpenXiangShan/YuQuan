@@ -40,7 +40,9 @@ val UiDataMem               = Mem(1<<TOKEN_WIDTH,UInt(UI_DW.W))//128 entrys
 val ValidBitMap             = RegInit(VecInit.fill(1<<TOKEN_WIDTH)(false.B))
 val ReadData                = UiDataMem(TokenQueue.io.deq.bits.token)
     TokenQueue.io.enq                 <> io.TokenQueueEnq
-    UiDataMem(io.ui_rio.bits.rtoken)  := Mux(io.ui_rio.valid,io.ui_rio.bits.rdata,UiDataMem(io.ui_rio.bits.rtoken)) 
+    when(io.ui_rio.valid) {
+      UiDataMem.write(io.ui_rio.bits.rtoken, io.ui_rio.bits.rdata)
+    }
     io.RobDeq.bits(0).data            := ReadData((UI_DW >> 1) - 1,0).asTypeOf(io.RobDeq.bits(0).data)
     io.RobDeq.bits(1).data            := ReadData(UI_DW - 1,UI_DW >> 1).asTypeOf(io.RobDeq.bits(1).data)
     io.RobDeq.bits(0).id              := TokenQueue.io.deq.bits.id.asTypeOf(io.RobDeq.bits(0).id)
