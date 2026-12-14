@@ -17,7 +17,7 @@ package OpenMc
 
 import chisel3._ 
 import chisel3.util._
-import utils._
+import OpenMc.utils._
 
 class WriteCombineBuf extends CacheModule {
     val io = IO(new Bundle {

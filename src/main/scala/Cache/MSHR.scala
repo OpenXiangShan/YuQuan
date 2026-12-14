@@ -17,7 +17,7 @@ package OpenMc
 
 import chisel3._
 import chisel3.util._
-import utils._
+import OpenMc.utils._
 
 class MSHREntry (token_width: Int = 10) extends Bundle {
     val cmd = new MSHRInfo

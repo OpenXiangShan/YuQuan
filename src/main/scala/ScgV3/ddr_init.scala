@@ -18,9 +18,7 @@ package  OpenMc
 import  chisel3._
 import chisel3.util._
 import chisel3.experimental._
-import javax.swing.InputMap
 import scala.annotation.varargs
-import os.read.inputStream
 
 class ddr4_init(BGBITS: Int,BABITS :Int , ABITS: Int) extends Module{
     val io = IO(new Bundle{

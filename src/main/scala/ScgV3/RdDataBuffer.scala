@@ -40,7 +40,7 @@ class RdDataBuffer extends Module{
         new Queue(UInt(BUNDLE_PARAM.DATA_WIDTH.W), 16)
     }
     val ren = dataFifo.io.deq.valid & tokenFifo.io.deq.valid
-    val toCache = Reverse(tokenFifo.io.deq.bits)(0)
+    val toCache = tokenFifo.io.deq.bits(TOKENBITS - 1)
 
     tokenFifo.io.enq.bits  := io.tokenIn 
     tokenFifo.io.enq.valid := io.tokenEn

@@ -19,13 +19,8 @@ import chisel3._
 import chisel3.util._
 import chisel3.experimental.FlatIO
 import BUNDLE_PARAM._
-import ujson.False
 import APB.SCGRegIO
 import APB.APBSlvtop
-import javax.print.DocFlavor.READER
-import scribe.ANSI.bg
-import java.util.concurrent.Flow
-import os.stat
 import chisel3.experimental.BundleLiterals._
 
 class TimingDFIPhase extends Bundle {
@@ -181,7 +176,7 @@ class TimingArb extends Module{
 // ======================================================================================
 //                   latch cmds to DFI one cycle
 // ======================================================================================
-    val cmdGens = WireInit(io.cmdGen)
+    val cmdGens = io.cmdGen
     val actReqR = RegNext(hasAct)
     // val actBgR  = RegNext(actChosen(BGBITS - 1, 0))
     // val actBaR  = RegNext(actChosen(BABITS + BGBITS - 1, BGBITS))

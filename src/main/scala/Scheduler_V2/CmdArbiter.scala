@@ -50,7 +50,7 @@ class CmdArbiter[T <: SchedulerSCGCmd](depth: Int = 2, gen: T) extends Module {
   val PreferRd = true.B
   val PreferWr = false.B
 
-  val fifo      = Module(new Queue(gen, depth, useSyncReadMem = true, pipe = true))
+  val fifo      = Module(new Queue(gen, depth, useSyncReadMem = false, pipe = true))
 
 
   // update prefers

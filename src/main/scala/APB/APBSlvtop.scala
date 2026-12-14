@@ -17,7 +17,7 @@ package APB
 
 import chisel3._ 
 import chisel3.util._
-import utils._
+import OpenMc.utils._
 import bus.apb3._
 import bus.apb3.APBParameters.{regBits => regBits}
 
