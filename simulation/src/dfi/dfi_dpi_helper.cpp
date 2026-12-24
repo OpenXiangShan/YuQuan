@@ -221,7 +221,7 @@ extern "C" uint8_t yuquan_preload_done_u8(void) {
   return yuquan_preload_done() ? 1U : 0U;
 }
 
-extern "C" bool external_memory_backend_bind(uint64_t base_addr) {
+extern "C" bool external_memory_backend_bind(uint64_t /*base_addr*/) {
   if (simMemory == nullptr) {
     std::cerr << "[YUQUAN] cannot bind RAM before simMemory initialization" << std::endl;
     g_preload_done.fill(false);
@@ -234,8 +234,9 @@ extern "C" bool external_memory_backend_bind(uint64_t base_addr) {
   for (size_t channel = 0U; channel < kDfiChannels; ++channel) {
     auto &fsm = fsms[channel];
     fsm.set_channel(static_cast<uint8_t>(channel));
+    // The AXI wrapper subtracts the physical RAM base before sending requests to YuQuan.
     g_preload_done[channel] =
-        fsm.bind_memory_backend(base_addr, g_ram_backend.size_bytes, &g_ram_backend, backend_read, backend_write);
+        fsm.bind_memory_backend(0U, g_ram_backend.size_bytes, &g_ram_backend, backend_read, backend_write);
     bound_all = bound_all && g_preload_done[channel];
   }
   return bound_all;
