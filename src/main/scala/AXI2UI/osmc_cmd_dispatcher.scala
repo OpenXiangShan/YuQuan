@@ -48,7 +48,7 @@ class osmc_cmd_dispatcher (VirtualChannelNum : Int , PerRobEntryNum : Int)extend
     io.axi_command_enq.ready            := selectedRobReady & io.axi_command_deq.ready
     io.axi_command_deq.bits.token       := uiToken.asTypeOf(io.axi_command_deq.bits.token)
     io.axi_command_deq.bits.addr        := io.axi_command_enq.bits.addr
-    io.axi_command_deq.bits.pri         := false.B
+    io.axi_command_deq.bits.pri         := io.axi_command_enq.bits.origin.getOrElse(0.U)
     io.axi_command_deq.valid            := io.axi_command_enq.valid & selectedRobReady
     for(i <- 0 until VirtualChannelNum){
         val isSelected = VID === i.U
@@ -56,6 +56,7 @@ class osmc_cmd_dispatcher (VirtualChannelNum : Int , PerRobEntryNum : Int)extend
         when(isSelected && io.axi_command_enq.fire){
             ChildToken(i) := ChildToken(i) + 1.U
         }
+        io.Vid2Rob(i).bits.origin.foreach(_ := io.axi_command_enq.bits.origin.get)
         io.Vid2Rob(i).bits.token        := ChildToken(i)
         io.Vid2Rob(i).bits.addr         := io.axi_command_enq.bits.addr
         io.Vid2Rob(i).bits.id           := io.axi_command_enq.bits.id

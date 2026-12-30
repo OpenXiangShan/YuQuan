@@ -93,7 +93,7 @@ object StationOrg extends Enumeration {
 
 
 // per bg station, with musked age matrix
-class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value, lWater: Int, hWater:Int) extends Module with OSMCParameter {
+class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value, lWater: Int, hWater:Int, rlp: Boolean = false) extends Module with OSMCParameter {
   val bgNum = 1<<(BUNDLE_PARAM.BG_WIDTH + BUNDLE_PARAM.RANK_WIDTH)
   val baPerBg = 1<<BUNDLE_PARAM.BANK_WIDTH
   val baNum = 1<<(BUNDLE_PARAM.RANK_WIDTH + BUNDLE_PARAM.BG_WIDTH + BUNDLE_PARAM.BANK_WIDTH)
@@ -151,6 +151,22 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
   }
 
 
+  // Only the read station opts in. Counters belong to slots, not banks.
+  require(!rlp || (org == StationOrg.PerBg && BUNDLE_PARAM.PRI_WIDTH == 2))
+  val bypass = if (rlp) Some(RegInit(VecInit.fill(entNum)(0.U(2.W)))) else None
+  bypass.foreach { n => when(io.cmdIn.fire) { n(emptyPos) := 0.U } }
+
+  // Share the same-column interlock across the four bank selectors.
+  val slots = 0 until entNum
+  val demandReady = if (rlp) Some(VecInit(slots.map { j =>
+    val c = cmdSlot(j)
+    val older = slots.filter(_ != j).map { k =>
+      val p = cmdSlot(k)
+      vld(k) && ageMatrix.get_age__(k, j) && p.bank === c.bank && p.row === c.row && p.col === c.col
+    }.foldLeft(false.B)(_ || _)
+    vld(j) && c.pri === 3.U && !older
+  })) else None
+
   // cmd out
   val age_deq = WireInit(VecInit.fill(entNum)(false.B))
   val hitVec = VecInit.tabulate(flowNum)(i => VecInit(vldFlow(i) zip cmdSlot map {case (vld, slot) => vld && prevRow(i) === slot.row}))
@@ -168,14 +184,39 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     io.cmdOut(i).valid := false.B
     io.cmdOut(i).bits  := DontCare
     when(io.grant & vldFlow(i).asUInt.orR) {
-      val choose = WireInit(0.U)
+      val base = WireInit(0.U)
       val hv = hitVec(i)
       when((vldFlow(i).asUInt & confOH.asUInt).orR) {  // has conflict
-        choose := OHToUInt(confOH)
+        base := OHToUInt(confOH)
       }.elsewhen(hv.reduce(_|_)) {  // has row hit
-        choose := OHToUInt(ageMatrix.getMuskedOldest(~hv.asUInt))
+        base := OHToUInt(ageMatrix.getMuskedOldest(~hv.asUInt))
       }.otherwise {
-        choose := OHToUInt(ageMatrix.getMuskedOldest(~vldFlow(i).asUInt))
+        base := OHToUInt(ageMatrix.getMuskedOldest(~vldFlow(i).asUInt))
+      }
+      // RLP operates at the last reorderable bank dispatch, not the PHY.
+      // SCG retains command legality, refresh, and PRE/ACT timing control.
+      val choose = if (!rlp) base else {
+        val n = bypass.get
+        val live = vldFlow(i)
+        val open = io.openRowProbe(i)
+        val head = cmdSlot(base)
+        val pf = head.pri === 1.U || head.pri === 2.U
+        val baseRow = VecInit(slots.map(j => live(j) && cmdSlot(j).row === head.row))
+        val keep = slots.map(j => baseRow(j) && (cmdSlot(j).pri === 3.U || n(j) >= 2.U)).reduce(_ || _)
+        val canMove = pf && n(base) < 2.U && !(live.asUInt & confOH.asUInt).orR &&
+          Mux(open.valid, head.row === open.bits, !keep)
+        val eligible = VecInit(slots.map { j =>
+          live(j) && demandReady.get(j) && ((cmdSlot(j).row === head.row) === open.valid)
+        })
+        val altOH = ageMatrix.getMuskedOldest(~eligible.asUInt)
+        val alt = OHToUInt(altOH)
+        val altRow = Mux1H(altOH, cmdSlot.map(_.row))
+        val altCount = PopCount(slots.map(j => live(j) && cmdSlot(j).row === altRow))
+        // One locality check per bank; if the oldest candidate fails, fall back.
+        val promote = canMove && altOH.orR &&
+          (open.valid || (altCount +& 1.U) >= PopCount(baseRow))
+        when(io.cmdOut(i).fire && promote) { n(base) := n(base) + 1.U }
+        Mux(promote, alt, base)
       }
       io.cmdOut(i).valid := true.B
       io.cmdOut(i).bits  := cmdSlot(choose)

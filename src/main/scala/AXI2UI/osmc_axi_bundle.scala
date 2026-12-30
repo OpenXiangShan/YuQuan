@@ -189,6 +189,7 @@ class  UnSplitCommandQueueBundle extends  Bundle{
 }
 
 class  SplitCommandQueueBundle (IDW : Int)extends  Bundle{
+    val origin = Option.when(RlpQos.tagged)(UInt(RlpQos.width.W))
     val addr  = UInt(AXI_PARAM.AXI_ADDRW.W)
     val id    = UInt(AXI_PARAM.AXI_IDW.W)
     val len   = UInt(AXI_PARAM.AXI_LENW.W)

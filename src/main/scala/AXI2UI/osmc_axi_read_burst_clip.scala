@@ -123,6 +123,9 @@ io.UnSplitCommandQueue.ready    := ui_cmd_counter === 0.U &  io.SplitCommandQueu
 //ar fifo2 write
 io.SplitCommandQueue.valid      :=  Mux(UiCmdNum - 1.U === 0.U , true.B , UnSplitCommandQueueStall) & io.UnSplitCommandQueue.valid
 //写入的ui cmd addr 根据cmd_counter的当前值从地址寄存器组中取出
+io.SplitCommandQueue.bits.origin.foreach { q =>
+    q := RlpQos.decode(Mux(io.UnSplitCommandQueue.fire, io.UnSplitCommandQueue.bits.qos, arqos))
+}
 io.SplitCommandQueue.bits.addr  := Mux(io.UnSplitCommandQueue.fire,io.UnSplitCommandQueue.bits.addr,burst_addr(ui_cmd_counter/MergeNum.U))
 io.SplitCommandQueue.bits.id    := Mux(io.UnSplitCommandQueue.fire,io.UnSplitCommandQueue.bits.id,id)
 io.SplitCommandQueue.bits.len   := Mux(io.UnSplitCommandQueue.fire,io.UnSplitCommandQueue.bits.len,arlen)

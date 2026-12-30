@@ -23,12 +23,20 @@ import java.util.ResourceBundle
 
 
 /**********BUNDLE_PARAMETER**********/
+object RlpQos {
+    val enabled = sys.env.get("XS_RLP_QOS").contains("1")
+    val tagged = enabled || sys.env.get("XS_RLP_QOS").contains("tag")
+    val width = if (tagged) 2 else 1
+    // Unrecognized external ARQOS (including the old 14) is not a demand.
+    def decode(q: UInt): UInt = if (tagged) Mux(q <= 3.U, q(1, 0), 0.U) else 0.U
+}
+
 case class BUNDLE_PARAMETER(
     TOKEN_WIDTH :   Int = 7,   //{overflow bit,counter bits} AXI token width
     ADDR_WIDTH  :   Int = 36 ,  // address 
     DATA_WIDTH  :   Int = 512,  // *data wi    
     STRB_WIDTH  :   Int = 64,   // wstrb wi  
-    PRI_WIDTH   :   Int = 1,
+    PRI_WIDTH   :   Int = RlpQos.width,
 
 //SplitCmdIO parameter
     RANK_WIDTH  :   Int = 1 ,

@@ -32,3 +32,16 @@ object test extends App {
     )
   )
 }
+// Small standalone target for the bank arbitration regression.
+object EmitRlpStation extends App {
+  ChiselStage.emitSystemVerilogFile(
+    new CmdStation(16, new SplitCmdIO, StationOrg.PerBg, 3, 14, rlp = RlpQos.enabled),
+    args = args, firtoolOpts = Array("-disable-all-randomization")
+  )
+}
+
+// Use the full controller so the AXI regression exercises the real queues.
+object EmitRlpController extends App {
+  ChiselStage.emitSystemVerilogFile(new mc_top, args = args,
+    firtoolOpts = Array("--disable-opt", "-strip-debug-info", "-disable-all-randomization"))
+}

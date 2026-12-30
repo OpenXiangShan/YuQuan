@@ -21,7 +21,7 @@ import chisel3.util._
 trait OSMCParameter {
     // General Parameter for OSMC
     val ADDR_WIDTH = 32
-    val PRI_WIDTH = 1
+    val PRI_WIDTH = RlpQos.width
     val TOKEN_WIDTH = 10
     val LEN_WIDTH = 3
     val RANK_WIDTH = 1
