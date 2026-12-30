@@ -11,7 +11,37 @@ import chisel3._
 import chisel3.util._
 import OpenMc.{AXI_PARAM, NativePrefetchStore, NativeCachePrefetchPort}
 
+class PrefetchBankView extends Bundle {
+  val safe = Bool()
+  val open = Vec(32, Valid(UInt(16.W)))
+}
+
+class BankIssueEvents extends Bundle {
+  val specPre = Bool()
+  val specAct = Bool()
+  val specRd = Bool()
+  val promotedRd = Bool()
+  val specYield = Bool()
+  val specWait = Bool()
+  val ordinaryBehindSpec = Bool()
+  val specOccupied = Bool()
+  val orderedDrain = Bool()
+}
+
 class PrefetchEvents extends Bundle {
+  val specPre = UInt(16.W)
+  val specAct = UInt(16.W)
+  val specRd = UInt(16.W)
+  val promotedRd = UInt(16.W)
+  val specYield = UInt(16.W)
+  val specWait = UInt(16.W)
+  val ordinaryBehindSpec = UInt(16.W)
+  val specOccupied = UInt(16.W)
+  val orderedDrain = UInt(16.W)
+
+  val bankConflictDrop = UInt(16.W)
+  val bankOpenHitIssue = UInt(16.W)
+  val bankIdleMissIssue = UInt(16.W)
   // End-to-end ordinary MC service, mixed-source and all paths.
   val readFirstLatencyCycles = UInt(32.W)
   val readFirstLatencySamples = UInt(16.W)
@@ -96,7 +126,8 @@ class PrefetchReadCache(
   lifetime: Int = 4095,
   cacheEntries: Int = 0,
   cacheWays: Int = 1,
-  externalNativeStore: Boolean = false
+  externalNativeStore: Boolean = false,
+  bankAware: Boolean = false
 ) extends Module {
   require(entries >= 2 && entries <= PrefetchReadCache.MaxEntries && isPow2(entries))
   require(maxInFlight > 0 && maxInFlight <= entries)
@@ -112,6 +143,8 @@ class PrefetchReadCache(
     // Disposable scheduler candidate, NOT an AXI AR offer. May be withdrawn
     // before fire when normal work or backend pressure appears.
     val speculative = Decoupled(new YuQuanAxiAddrBits)
+    val promoted = Output(Valid(UInt(8.W)))
+    val banks = Option.when(bankAware)(Input(Vec(2, new PrefetchBankView)))
     val backendIdle = Input(Bool())
     val hint = Flipped(Valid(UInt(AXI_PARAM.AXI_ADDRW.W)))
     val writeAccepted = Flipped(Valid(new PrefetchWriteRange))
@@ -180,6 +213,9 @@ class PrefetchReadCache(
   val localData = Reg(UInt(512.W))
   val localBeat = RegInit(false.B)
   val boundIndex = Reg(UInt(indexBits.W))
+  // Level, not a pulse: the synchronous MC clock can skip host cycles.
+  io.promoted.valid := localBusy && !localFromStore && !localReady && !localFallback
+  io.promoted.bits := boundIndex
   val boundTick = RegInit(0.U(32.W))
 
   private def overlap(line: UInt, range: PrefetchWriteRange): Bool =
@@ -220,7 +256,17 @@ class PrefetchReadCache(
   val ordinaryWriteBusy = io.up.aw.valid || io.up.w.valid || io.writeAccepted.valid ||
     io.activeWrites.map(_.valid).reduce(_ || _)
   val ordinaryReadBusy = normalCount =/= 0.U || opaqueNormal || io.up.ar.valid || localBusy || retry
-  val idleEligible = io.enable && !ordinaryReadBusy && !ordinaryWriteBusy && io.backendIdle
+  val idleEligible = if (bankAware) {
+    // Same-ID retirement may free a different slot: do not trust ranges until drain.
+    val ambiguous = RegInit(false.B)
+    when(normalCount === 1.U && normalRetire && !io.down.ar.fire) { ambiguous := false.B }
+    when(io.down.ar.fire && (io.down.ar.bits.burst =/= 1.U ||
+      normalValid.zip(normalIds).map { case (v, id) => v && id === io.down.ar.bits.id }.reduce(_ || _))) {
+      ambiguous := true.B
+    }
+    io.enable && !io.up.ar.valid && !heldOrdinaryAr && !localBusy && !opaqueNormal &&
+      !ambiguous && !ordinaryWriteBusy && io.banks.get.map(_.safe).reduce(_ || _)
+  } else io.enable && !ordinaryReadBusy && !ordinaryWriteBusy && io.backendIdle
   io.events.idleEligibleCycles := idleEligible
   io.events.backendIdleCycles := io.backendIdle
   io.events.normalReadBusyCycles := ordinaryReadBusy
@@ -230,7 +276,29 @@ class PrefetchReadCache(
   val candidateMask = VecInit((0 until entries).map(i =>
     state(i) === candidate && age(i) =/= 0.U && !writeBlocked(lines(i))))
   val issueIndex = PriorityEncoder(candidateMask)
-  io.speculative.valid := idleEligible && candidateMask.asUInt.orR && scratchFree.asUInt.orR
+  val bankPermit = WireDefault(true.B)
+  val bankConflict = WireDefault(false.B)
+  if (bankAware) {
+    // MAP3 global cache-line bits after accounting for the channel selector.
+    def key(line: UInt): UInt = Cat(line(0), line(11), line(2, 1), line(10, 9))
+    def row(line: UInt): UInt = line(27, 12)
+    val line = lines(issueIndex)
+    val target = key(line)
+    val channel = io.banks.get(line(0))
+    val open = channel.open(target(4, 0))
+    val hit = open.valid && open.bits === row(line)
+    // Protect outstanding switches even when the hint hits the old row.
+    bankConflict := (0 until normalSlots).map { i =>
+      val first = normalFirstLine(i)
+      normalValid(i) && (first =/= normalLastLine(i) ||
+        (key(first) === target && (!hit || row(first) =/= row(line))))
+    }.reduce(_ || _)
+    val pending = (0 until entries).map(i => state(i) === filling && key(lines(i)) === target).reduce(_ || _)
+    bankPermit := channel.safe && !bankConflict && !pending
+    io.events.bankOpenHitIssue := io.speculative.fire && hit
+    io.events.bankIdleMissIssue := io.speculative.fire && !hit
+  }
+  io.speculative.valid := idleEligible && bankPermit && candidateMask.asUInt.orR && scratchFree.asUInt.orR
   io.speculative.bits := 0.U.asTypeOf(new YuQuanAxiAddrBits)
   io.speculative.bits.id := PrefetchReadCache.InternalIdBase.U | issueIndex
   io.speculative.bits.addr := Cat(lines(issueIndex), 0.U(6.W))
@@ -258,7 +326,7 @@ class PrefetchReadCache(
   assert(io.events.normalArBlockedByPrefetch === 0.U,
     "Speculative management cannot delay an ordinary AR")
   when(issueSpeculative) {
-    assert(!ordinaryReadBusy && !ordinaryWriteBusy && io.backendIdle)
+    assert(idleEligible && bankPermit && !bankConflict)
     assert(!io.down.ar.valid, "Ordinary AR always wins over a speculative candidate")
   }
   val issueNormal = io.down.ar.fire
@@ -296,8 +364,10 @@ class PrefetchReadCache(
   val dropCandidates = Wire(Vec(entries, Bool()))
   val superseded = VecInit((0 until entries).map(i => state(i) === candidate &&
     io.up.ar.valid && lines(i) === requestLine))
+  val bankDrop = candidateMask.asUInt.orR && !bankPermit
+  io.events.bankConflictDrop := bankDrop && bankConflict && idleEligible
   val busyDrop = VecInit((0 until entries).map(i => state(i) === candidate &&
-    !superseded(i) && io.enable && (ordinaryReadBusy || ordinaryWriteBusy || !io.backendIdle)))
+    !superseded(i) && io.enable && (!idleEligible || (bankDrop && issueIndex === i.U))))
   io.events.candidateSuperseded := PopCount(superseded)
   io.events.candidateBusyDrop := PopCount(busyDrop)
   for (i <- 0 until entries) {

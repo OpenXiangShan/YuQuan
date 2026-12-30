@@ -22,6 +22,7 @@ import chisel3.experimental.BundleLiterals._
 import BUNDLE_PARAM._
 
 class CmdGenArb extends Bundle {
+    val speculative = Bool()
     val actReq  = Bool()
     val actResp = Flipped(Bool())
     val actRow  = UInt(BUNDLE_PARAM.ABITS.W)
@@ -48,6 +49,10 @@ class CmdGenStatis extends Bundle {
 
 class CommandGen extends Module{
     val io = IO(new Bundle{
+        val hint = Flipped(Valid(UInt(8.W)))
+        val promoted = Flipped(Valid(UInt(8.W)))
+        val ordinaryPending = Input(Bool())
+        val events = Output(new OpenMc.sim.BankIssueEvents)
         val calDone        = Flipped(Bool())
         val request        = Flipped(Decoupled(new fifo_adr(3)))
         val requestID      = Flipped(new Bundle {val rank = UInt(RANK_WIDTH.W)
@@ -82,8 +87,39 @@ class CommandGen extends Module{
 
 
     val curReq = Module(new Queue(io.request.bits.cloneType, 1, pipe = true))
-    curReq.io.enq :<>= io.request
-    curReq.io.deq.ready := false.B
+    // A speculative read already owns a ROB token. Park it rather than
+    // dropping it or occupying the ordinary one-entry pipe while it waits.
+    val parked = RegInit(false.B)
+    val saved = Reg(io.request.bits.cloneType)
+    val index = Reg(UInt(8.W))
+    val active = parked && !curReq.io.deq.valid
+    val bound = io.promoted.valid && io.promoted.bits === index
+    val ordinary = io.request.valid && !io.hint.valid
+    val sameLine = ordinary && saved.adr.row === io.request.bits.adr.row &&
+        saved.adr.col === io.request.bits.adr.col
+    // A younger same-line command must not pass an older read (especially a write).
+    val drain = active && (bound || sameLine)
+    val yieldNow = active && !drain && ordinary
+    val rowHit = rowState.valid && saved.adr.row === rowState.row
+    val waitForBank = active && !drain && ((io.ordinaryPending && !rowHit) || ordinary)
+    val blocked = waitForBank || (active && io.refCtrl.block)
+    val current = Mux(active, saved, curReq.io.deq.bits)
+    val valid = curReq.io.deq.valid || active
+    val complete = state === FSM.CAS_ISSUE && io.arb.casResp
+    // Do not replace a finishing ordinary request ahead of a bound/ordered
+    // parked read. It must get the bank on the following cycle.
+    val canQueue = !parked || !(bound || sameLine) || (active && complete)
+    curReq.io.enq.valid := ordinary && canQueue
+    curReq.io.enq.bits := io.request.bits
+    curReq.io.deq.ready := complete && !active
+    io.request.ready := Mux(io.hint.valid, !parked, curReq.io.enq.ready && canQueue)
+    when(io.request.fire && io.hint.valid) {
+        assert(io.request.bits.cmdtype === 1.U)
+        parked := true.B
+        saved := io.request.bits
+        index := io.hint.bits
+    }
+    when(active && complete) { parked := false.B }
 
     //performance counter
     val HitNumPerBA = RegInit(0.U(32.W))
@@ -123,16 +159,16 @@ class CommandGen extends Module{
         is(FSM.QUERY_ROW) {
             when(io.refCtrl.block) {
                 state := FSM.REF
-            }.elsewhen(curReq.io.deq.valid){
+            }.elsewhen(valid && !blocked){
                 when(!rowState.valid) {
                     state := FSM.ACT_ISSUE
-                }.elsewhen(curReq.io.deq.bits.adr.row === rowState.row)  {
+                }.elsewhen(current.adr.row === rowState.row)  {
                     state := FSM.CAS_ISSUE
                     HitNumPerBA := HitNumPerBA + 1.U // hit counter add 
                 }.otherwise{
                     state := FSM.PRE_ISSUE 
                 }
-            }.elsewhen(rowState.valid && timerEnable && clspage_timer === 0.U && !io.pendingSameRowHit && !incomingSameRowHit) {
+            }.elsewhen(!valid && rowState.valid && timerEnable && clspage_timer === 0.U && !io.pendingSameRowHit && !incomingSameRowHit) {
                 state := FSM.PRE_ISSUE
                 statis.clspgZeroCnt := statis.clspgZeroCnt + 1.U
             }
@@ -142,7 +178,7 @@ class CommandGen extends Module{
             when(io.refCtrl.block) {
                 state := FSM.REF
             }.elsewhen(io.arb.preResp) {
-                state := Mux(curReq.io.deq.valid, FSM.ACT_ISSUE, FSM.QUERY_ROW)
+                state := Mux(valid, FSM.ACT_ISSUE, FSM.QUERY_ROW)
                 rowState.valid := false.B
                 statis.preCnt := statis.preCnt + 1.U
             }
@@ -154,7 +190,7 @@ class CommandGen extends Module{
             }.elsewhen(io.arb.actResp) {
                 state := FSM.CAS_ISSUE
                 rowState.valid := true.B
-                rowState.row := curReq.io.deq.bits.adr.row
+                rowState.row := current.adr.row
                 statis.actCnt := statis.actCnt + 1.U
             }
         }
@@ -162,7 +198,6 @@ class CommandGen extends Module{
         is (FSM.CAS_ISSUE) {
             when(io.arb.casResp) {
                 state := FSM.QUERY_ROW
-                curReq.io.deq.ready := true.B
                 statis.casCnt := statis.casCnt + 1.U
                 RsqNumPerBA := RsqNumPerBA + 1.U // request counter add
             }
@@ -176,18 +211,35 @@ class CommandGen extends Module{
         }
     }
 
-    io.arb.actReq := state === FSM.ACT_ISSUE
-    io.arb.preReq := state === FSM.PRE_ISSUE
-    io.arb.casReq := state === FSM.CAS_ISSUE
+    // Re-query the actual open row after every interruption. Never undo
+    // acknowledged PRE/ACT or withdraw an RD after the timing arbiter grants it.
+    when(active && state =/= FSM.REF && blocked) {
+        state := Mux(io.refCtrl.block, FSM.REF, FSM.QUERY_ROW)
+    }
+    io.arb.speculative := active && !drain
+    io.arb.actReq := !blocked && state === FSM.ACT_ISSUE
+    io.arb.preReq := !blocked && state === FSM.PRE_ISSUE
+    io.arb.casReq := !blocked && state === FSM.CAS_ISSUE
     
+    io.events.specPre := active && !bound && io.arb.preResp
+    io.events.specAct := active && !bound && io.arb.actResp
+    io.events.specRd := active && !bound && complete
+    io.events.promotedRd := active && bound && complete
+    io.events.specYield := yieldNow && io.request.fire
+    io.events.specWait := waitForBank
+    io.events.ordinaryBehindSpec := active && !bound && ordinary && !io.request.ready
+    io.events.specOccupied := parked
+    io.events.orderedDrain := active && sameLine && !bound && complete
+    when(blocked) { assert(!io.arb.actResp && !io.arb.preResp && !io.arb.casResp) }
+
     io.arb.actRank:= io.requestID.rank
     io.arb.preRank:= io.requestID.rank
     io.arb.casRank:= io.requestID.rank
 
-    io.arb.actRow  := Mux(curReq.io.deq.valid,curReq.io.deq.bits.adr.row     , 0.U.asTypeOf(curReq.io.deq.bits.adr.row))
-    io.arb.casRead := Mux(curReq.io.deq.valid,curReq.io.deq.bits.cmdtype     , 0.U.asTypeOf(curReq.io.deq.bits.cmdtype))
-    io.arb.casCol  := Mux(curReq.io.deq.valid,curReq.io.deq.bits.adr.col     , 0.U.asTypeOf(curReq.io.deq.bits.adr.col))
-    io.arb.casTok  := Mux(curReq.io.deq.valid,curReq.io.deq.bits.adr.cmdToken, 0.U.asTypeOf(curReq.io.deq.bits.adr.cmdToken))
+    io.arb.actRow  := Mux(valid,current.adr.row     , 0.U.asTypeOf(current.adr.row))
+    io.arb.casRead := Mux(valid,current.cmdtype     , 0.U.asTypeOf(current.cmdtype))
+    io.arb.casCol  := Mux(valid,current.adr.col     , 0.U.asTypeOf(current.adr.col))
+    io.arb.casTok  := Mux(valid,current.adr.cmdToken, 0.U.asTypeOf(current.adr.cmdToken))
     
     io.refCtrl.ack := state === FSM.REF
     io.openRowState.valid := rowState.valid
@@ -198,5 +250,5 @@ class CommandGen extends Module{
     io.statis.casCnt := statis.casCnt
     io.statis.clspgZeroCnt := statis.clspgZeroCnt
 
-    io.request.ready := curReq.io.enq.ready
+
 }

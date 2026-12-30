@@ -33,6 +33,7 @@ class AXI_READIO extends Bundle{
     //AXI read data
     val axi_rio = new AXI_RIO()        
     //UI read
+    val uiReadId = Output(UInt(AXI_PARAM.AXI_IDW.W))
     val ui_ario = Decoupled(new CMDIO())
     val ui_rio  = Flipped(new ui_rdadtaIO())
     //consis
@@ -93,6 +94,7 @@ val r_axi_consis_table                               = Module(new osmc_axi_consi
 /*********************************************************************************************************************************************************/
     VirtualChannel.SplitCommandQueue                <> SplitCommandQueue.io.deq
     VirtualChannel.UiCommand                        <> io.ui_ario
+    io.uiReadId := SplitCommandQueue.io.deq.bits.id
     VirtualChannel.ui_rio                           <> io.ui_rio
 /*********************************************************************************************************************************************************/
    u_axi_read_burst_clip.io.SplitCommandQueue       <> SplitCommandQueue.io.enq

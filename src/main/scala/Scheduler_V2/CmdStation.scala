@@ -105,6 +105,8 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     val conflict      = Bool()
     val cmdOut        = Vec(flowNum, Decoupled(gen))
     val openRowProbe  = Flipped(Vec(flowNum, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W))))
+    val deprioritize = Flipped(Vec(flowNum, Valid(UInt(gen.token.getWidth.W))))
+    val occupied = Output(Vec(flowNum, Bool()))
     val pendingSameRowHit = Output(Vec(flowNum, Bool()))
     val low           = Bool()
     val high          = Bool()
@@ -162,6 +164,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
   dontTouch(vld)
   dontTouch(empty)
   for (i <- 0 until flowNum) {
+    io.occupied(i) := vldFlow(i).asUInt.orR
     io.pendingSameRowHit(i) := pendingRowHitVec(i).reduce(_|_)
   }
   for (i <- 0 until flowNum) {
@@ -169,13 +172,21 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     io.cmdOut(i).bits  := DontCare
     when(io.grant & vldFlow(i).asUInt.orR) {
       val choose = WireInit(0.U)
-      val hv = hitVec(i)
+      // Keep dependency resolution first. Otherwise apply the original row/age
+      // policy to ordinary and demand-bound reads before unbound speculation.
+      val hint = io.deprioritize(i)
+      val preferred = VecInit(vldFlow(i).zip(cmdSlot).map { case (v, c) =>
+        val rowHit = io.openRowProbe(i).valid && io.openRowProbe(i).bits === c.row
+        v && !(hint.valid && c.token === hint.bits && !rowHit)
+      }).asUInt
+      val eligible = Mux(preferred.orR, preferred, vldFlow(i).asUInt)
+      val hv = hitVec(i).asUInt & eligible
       when((vldFlow(i).asUInt & confOH.asUInt).orR) {  // has conflict
         choose := OHToUInt(confOH)
-      }.elsewhen(hv.reduce(_|_)) {  // has row hit
+      }.elsewhen(hv.orR) {  // has row hit
         choose := OHToUInt(ageMatrix.getMuskedOldest(~hv.asUInt))
       }.otherwise {
-        choose := OHToUInt(ageMatrix.getMuskedOldest(~vldFlow(i).asUInt))
+        choose := OHToUInt(ageMatrix.getMuskedOldest(~eligible))
       }
       io.cmdOut(i).valid := true.B
       io.cmdOut(i).bits  := cmdSlot(choose)

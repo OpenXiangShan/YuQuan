@@ -32,6 +32,11 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
   val org = StationOrg.PerBg
 
   val io = IO(new Bundle {
+    val hint = Flipped(Valid(UInt(8.W)))
+    val promoted = Flipped(Valid(UInt(8.W)))
+    val outHint = Vec(allBankNum, Valid(UInt(8.W)))
+    val parked = Input(Vec(allBankNum, Bool()))
+    val ordinaryPending = Output(Vec(allBankNum, Bool()))
     val cmdInRead =Flipped(new Bundle {
         val filterCmd = Decoupled(new SplitCmdIO(fTokLen))
         val cacheCmd  = Decoupled(new SplitCmdIO(cTokLen))
@@ -77,6 +82,39 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
     confCtrl(i).cmdOut.ready := Mux(confCtrl(i).cmdOut.bits.isRd, rdSt(i).cmdIn.ready, wrSt(i).cmdIn.ready)
     for (j <- 0 until baPerBg) {
       val bankIdx = i * baPerBg + j
+      // Admission allows at most one outstanding speculative line per bank.
+      // Track it across the dispatcher and station without changing command widths.
+      val read = io.cmdInRead.filterCmd
+      val out = io.cmdOut(bankIdx)
+      val live = RegInit(false.B)
+      val token = Reg(UInt(fTokLen.W))
+      val index = Reg(UInt(8.W))
+      def here(c: SplitCmdIO): Bool = Cat(c.rank, c.bg, c.bank) === bankIdx.U
+      val takeHint = read.fire && here(read.bits) && io.hint.valid
+      val isHint = live && out.bits.isRd && out.bits.token === token
+      io.outHint(bankIdx).valid := out.valid && isHint
+      io.outHint(bankIdx).bits := index
+      when(out.fire && isHint) { live := false.B }
+      when(takeHint) {
+        assert(!live, "two speculative reads in one bank")
+        live := true.B
+        token := read.bits.token
+        index := io.hint.bits
+      }
+      val deprioritize = rdSt(i).deprioritize(j)
+      deprioritize.valid := live && !(io.promoted.valid && io.promoted.bits === index)
+      deprioritize.bits := token
+      wrSt(i).deprioritize(j).valid := false.B
+      wrSt(i).deprioritize(j).bits := 0.U
+      val arrivals = Seq(read.fire && here(read.bits) && !io.hint.valid,
+        io.cmdInRead.cacheCmd.fire && here(io.cmdInRead.cacheCmd.bits),
+        io.cmdInWrite.filterCmd.fire && here(io.cmdInWrite.filterCmd.bits),
+        io.cmdInWrite.cacheCmd.fire && here(io.cmdInWrite.cacheCmd.bits))
+      val pending = RegInit(0.U(12.W))
+      val sent = out.fire && !isHint
+      pending := pending + PopCount(arrivals) - sent.asUInt
+      assert(!sent || pending.orR || arrivals.reduce(_ || _))
+      io.ordinaryPending(bankIdx) := pending.orR || arrivals.reduce(_ || _)
       rdSt(i).openRowProbe(j).valid := io.scgOpenRowState(bankIdx).valid
       rdSt(i).openRowProbe(j).bits := io.scgOpenRowState(bankIdx).bits
       wrSt(i).openRowProbe(j).valid := io.scgOpenRowState(bankIdx).valid
@@ -88,7 +126,13 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
   wrSt.foreach(_.grant := rwSwitch.grantWrite)
   // rwSwitch
   rwSwitch.readUrgent   :<>= rdSt.map(_.conflict)
-  rwSwitch.writeUrgent  :<>= wrSt.map(_.conflict)
+  // A lone write below the write watermark must not wait forever for a
+  // parked read that is itself waiting for the write to drain.
+  for (i <- 0 until bgNum) {
+    val blocking = (0 until baPerBg).map(j =>
+      io.parked(i * baPerBg + j) && wrSt(i).occupied(j)).reduce(_ || _)
+    rwSwitch.writeUrgent(i) := wrSt(i).conflict || blocking
+  }
   rwSwitch.readHigh     :<>= rdSt.map(_.high)
   rwSwitch.writeHigh    :<>= wrSt.map(_.high)
   rwSwitch.readLow      :<>= rdSt.map(_.low)

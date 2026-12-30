@@ -37,6 +37,7 @@ class AXI_TOPIO extends Bundle{
     val rio     = new AXI_RIO()
 // ui
     val ui_wreq = Decoupled(new WriteReqIO())
+    val uiReadId = Output(UInt(AXI_PARAM.AXI_IDW.W))
     val ui_ario = Decoupled(new CMDIO())
     val ui_rio  = Flipped(new ui_rdadtaIO())
 // a2u regs
@@ -75,6 +76,7 @@ val u_axi_read  = Module(new osmc_axi_read(AXIR_PARAMETER))
     u_axi_read.io.axi_ario                  <> io.ario
     u_axi_read.io.axi_rio                   <> io.rio
     u_axi_read.io.ui_ario                   <> io.ui_ario
+    io.uiReadId := u_axi_read.io.uiReadId
     u_axi_read.io.ui_rio                    <> io.ui_rio
     io.a2uregio.axiRdCmdCnt                 <> u_axi_read.io.axi_rdcmd_counter
     io.a2uregio.uiRdCmdCnt                  <> u_axi_read.io.ui_rdcmd_counter

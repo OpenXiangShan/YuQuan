@@ -28,6 +28,10 @@ import APB._
 //IO define
 class TOPIO extends Bundle with CacheConst{
     // clock and reset
+    val bankPolicy = Input(Bool())
+    val promoted = Flipped(Valid(UInt(8.W)))
+    val bankEvents = Output(Vec(32, new OpenMc.sim.BankIssueEvents))
+    val bankView = Output(new OpenMc.sim.PrefetchBankView)
     val prefetchIdle = Output(Bool())
     val prefetchIdleUnsafe = Output(Bool())
     val prefetchStore = new NativeCachePrefetchPort
@@ -135,8 +139,27 @@ class mc_top extends RawModule {
         prefetchIdle.io.maintenanceIdle := u_scg.io.prefetchIdle &&
             u_scheduler.io.SchedulerQueueIsEmpty && apbslv.io.regio.scgio.gen
         prefetchIdle.io.bypass := apbslv.io.regio.filterio.mode === 0.U
+        io.bankView.open := u_scg.io.openRowState
+        io.bankView.safe := prefetchIdle.io.writesClear && u_scg.io.prefetchIdle &&
+            apbslv.io.regio.scgio.gen && apbslv.io.regio.amapRegio.MEM_ADDR_MAP === 3.U
         io.prefetchIdle := prefetchIdle.io.idle
         io.prefetchIdleUnsafe := prefetchIdle.io.unsafe
+
+        // The virtual-channel dispatcher assigns a new ROB token to each UI read.
+        // Remember the original ID until that token enters the scheduler.
+        val ui = u_axi2ui.io.ui_ario
+        val ids = Reg(Vec(1 << BUNDLE_PARAM.TOKEN_WIDTH, UInt(AXI_PARAM.AXI_IDW.W)))
+        when(ui.fire) { ids(ui.bits.token) := u_axi2ui.io.uiReadId }
+        val rd = u_scheduler.io.cmdInRead.filterCmd
+        val id = Mux(ui.fire && ui.bits.token === rd.bits.token, u_axi2ui.io.uiReadId, ids(rd.bits.token))
+        u_scheduler.io.hint.valid := io.bankPolicy && id >= OpenMc.sim.PrefetchReadCache.InternalIdBase.U
+        u_scheduler.io.hint.bits := id(7, 0)
+        u_scheduler.io.promoted := io.promoted
+        u_scg.io.hint := u_scheduler.io.outHint
+        u_scg.io.promoted := io.promoted
+        u_scg.io.ordinaryPending := u_scheduler.io.ordinaryPending
+        u_scheduler.io.parked := VecInit(u_scg.io.bankEvents.map(_.specOccupied))
+        io.bankEvents := u_scg.io.bankEvents
 
         //scg
         u_scg.io.dfi                 <> io.dfi

@@ -19,10 +19,13 @@ class YuQuanPrefetchController(
   writeSlots: Int = 512,
   cacheEntries: Int = 4096,
   cacheWays: Int = 4,
-  externalNativeStore: Boolean = false
+  externalNativeStore: Boolean = false,
+  bankAware: Boolean = false
 ) extends Module {
   val io = IO(new Bundle {
     val enable = Input(Bool())
+    val promoted = Output(Valid(UInt(8.W)))
+    val banks = Option.when(bankAware)(Input(Vec(2, new PrefetchBankView)))
     val backendIdle = Input(Bool())
     val speculative = Decoupled(new YuQuanAxiAddrBits)
     val up = new YuQuanAxiIO
@@ -34,7 +37,9 @@ class YuQuanPrefetchController(
   private val writeRangeSlots = preciseWriteRanges + (if (writeSlots > preciseWriteRanges) 1 else 0)
   val ingress = Module(new PrefetchWriteIngress(writeSlots, preciseWriteRanges))
   val reads = Module(new PrefetchReadCache(entries, maxInFlight, normalSlots, writeRangeSlots,
-    cacheEntries = cacheEntries, cacheWays = cacheWays, externalNativeStore = externalNativeStore))
+    cacheEntries = cacheEntries, cacheWays = cacheWays, externalNativeStore = externalNativeStore, bankAware = bankAware))
+  io.promoted := reads.io.promoted
+  if (bankAware) reads.io.banks.get := io.banks.get
   io.nativeStore.zip(reads.io.nativeStore).foreach { case (out, in) => out <> in }
   ingress.io.up <> io.up
   reads.io.up <> ingress.io.down

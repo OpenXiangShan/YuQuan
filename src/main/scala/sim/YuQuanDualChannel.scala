@@ -209,6 +209,10 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
     val apbCtrl   = Input(new YuQuanApbCtrlIO)
     val apbPready = Output(Bool())
     val apbPrdata = Output(UInt(32.W))
+    val bankPolicy = Input(Bool())
+    val promoted = Flipped(Valid(UInt(8.W)))
+    val bankEvents = Output(Vec(32, new OpenMc.sim.BankIssueEvents))
+    val bankView = Output(new OpenMc.sim.PrefetchBankView)
     val prefetchIdle = Output(Bool())
     val prefetchIdleUnsafe = Output(Bool())
     val prefetchStore = new NativeCachePrefetchPort
@@ -222,6 +226,9 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
 
   private val mcReset = reset.asAsyncReset
   private val mc      = Module(new mc_top)
+  mc.io.bankPolicy := io.bankPolicy
+  mc.io.promoted := io.promoted
+  io.bankEvents := mc.io.bankEvents
   mc.io.clk          := io.mcClk
   mc.io.rst          := mcReset
   mc.io.mig_phy_done := true.B
@@ -256,6 +263,9 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   arQ.io.enq <> io.axi.ar
   io.axi.r   <> rQ.io.deq
 
+  io.bankView.open := mc.io.bankView.open
+  io.bankView.safe := mc.io.bankView.safe && !awQ.io.deq.valid && !wQ.io.deq.valid &&
+    !bQ.io.deq.valid && !arQ.io.deq.valid && !rQ.io.deq.valid
   io.prefetchIdleUnsafe := mc.io.prefetchIdleUnsafe
 
   // Include all root-domain bridge queues: a gap at AXI ingress is not idle.
@@ -409,7 +419,8 @@ class YuQuanDualChannel(
   val cpuWindowCycles:     Int = 30,
   val mcPosedgesPerWindow: Int = 8,
   val routeFifoDepth:      Int = 256,
-  val bridgeFifoDepth:     Int = 256
+  val bridgeFifoDepth:     Int = 256,
+  val bankAware: Boolean = true
 ) extends Module {
   require(cpuWindowCycles > mcPosedgesPerWindow && mcPosedgesPerWindow > 0)
   require(routeFifoDepth >= 2 && isPow2(routeFifoDepth))
@@ -513,11 +524,27 @@ class YuQuanDualChannel(
   // At most routeFifoDepth ordinary B owners plus one AW hold and one
   // not-yet-accepted AW offer, plus four local hints. Metadata is not a credit limit.
   private val prefetch = Module(new YuQuanPrefetchController(
-    writeSlots = 1 << log2Ceil(routeFifoDepth + 6), externalNativeStore = true
+    writeSlots = 1 << log2Ceil(routeFifoDepth + 6), externalNativeStore = true, bankAware = bankAware
   ))
   prefetch.io.up <> io.axi
   prefetch.io.enable := io.prefetchEnable
   io.prefetchEvents := prefetch.io.events
+  channels.foreach { ch =>
+    ch.io.bankPolicy := bankAware.B
+    ch.io.promoted := prefetch.io.promoted
+  }
+  // Pulses count MC grants; occupancy and waits count bank-MC cycles.
+  val bankEvents = channels.flatMap(_.io.bankEvents.toSeq)
+  io.prefetchEvents.specPre := Mux(mcClkEn, PopCount(bankEvents.map(_.specPre)), 0.U)
+  io.prefetchEvents.specAct := Mux(mcClkEn, PopCount(bankEvents.map(_.specAct)), 0.U)
+  io.prefetchEvents.specRd := Mux(mcClkEn, PopCount(bankEvents.map(_.specRd)), 0.U)
+  io.prefetchEvents.promotedRd := Mux(mcClkEn, PopCount(bankEvents.map(_.promotedRd)), 0.U)
+  io.prefetchEvents.specYield := Mux(mcClkEn, PopCount(bankEvents.map(_.specYield)), 0.U)
+  io.prefetchEvents.specWait := Mux(mcClkEn, PopCount(bankEvents.map(_.specWait)), 0.U)
+  io.prefetchEvents.ordinaryBehindSpec := Mux(mcClkEn, PopCount(bankEvents.map(_.ordinaryBehindSpec)), 0.U)
+  io.prefetchEvents.specOccupied := Mux(mcClkEn, PopCount(bankEvents.map(_.specOccupied)), 0.U)
+  io.prefetchEvents.orderedDrain := Mux(mcClkEn, PopCount(bankEvents.map(_.orderedDrain)), 0.U)
+
   val nativeStoreRouter = Module(new DualNativePrefetchRouter)
   nativeStoreRouter.io.up <> prefetch.io.nativeStore.get
   nativeStoreRouter.io.channel.zip(channels).foreach { case (out, channel) => out <> channel.io.prefetchStore }
@@ -538,6 +565,13 @@ class YuQuanDualChannel(
   readRouter.io.speculative <> prefetch.io.speculative
   readRouter.io.channel.zip(channels).foreach { case (out, channel) => out <> channel.io.axi.ar }
   readRouter.io.route <> rRouteQ.io.enq
+  prefetch.io.banks.foreach { banks =>
+    for (ch <- channels.indices) {
+      banks(ch).open := channels(ch).io.bankView.open
+      banks(ch).safe := channels(ch).io.bankView.safe && io.trainingOver &&
+        !wRouteQ.io.deq.valid && !bRouteQ.io.deq.valid && readRouter.io.ordinaryEmpty
+    }
+  }
   prefetch.io.backendIdle := io.trainingOver && channels.map(_.io.prefetchIdle).reduce(_ && _) &&
     !wRouteQ.io.deq.valid && !bRouteQ.io.deq.valid && !rRouteQ.io.deq.valid &&
     readRouter.io.ordinaryEmpty

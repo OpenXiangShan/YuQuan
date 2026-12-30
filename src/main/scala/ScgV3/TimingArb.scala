@@ -161,21 +161,38 @@ class TimingArb extends Module{
                                                Mux(read,rtrDiffRankTimer === 0.U & wtrDiffRankTimer === 0.U & wtrOK , wtwDiffRankTimer === 0.U & rtwDiffRankTimer === 0.U & rtwTimer === 0.U))
     }
 
+    // Qualify before arbitration: a speculative ACT must not beat a legal
+    // ordinary CAS/PRE on another bank via FlowCtrl's ACT-first priority.
+    val legalAct = Wire(Vec(allBankNum, Bool()))
+    val legalPre = Wire(Vec(allBankNum, Bool()))
+    val legalCas = Wire(Vec(allBankNum, Bool()))
     io.cmdGen.zipWithIndex.foreach {
         case (cmd, i) => {
             val bg = (i >> BABITS) & ((1 << BGBITS) - 1)
             val ba = i & ((1 << BABITS) - 1)
             val rank = i >>(BABITS + BGBITS)
             val rankBg = i >> BABITS
-            actArb.io.requests(i) := cmd.actReq & checkAct(i, bg.U === PreviousAct.bg & rank.U === PreviousAct.rank,rank)
-            preArb.io.requests(i) := cmd.preReq & checkPre(i, bg, ba)
-            casArb.io.requests(i) := cmd.casReq & checkCas(i, rankBg, rank.U === PreviousCas.rank, bg.U === PreviousCas.bg, cmd.casRead)
+            legalAct(i) := cmd.actReq & checkAct(i, bg.U === PreviousAct.bg & rank.U === PreviousAct.rank,rank)
+            legalPre(i) := cmd.preReq & checkPre(i, bg, ba)
+            legalCas(i) := cmd.casReq & checkCas(i, rankBg, rank.U === PreviousCas.rank, bg.U === PreviousCas.bg, cmd.casRead)
         } 
     }
 
 // ======================================================================================
 //                   latch cmds to DFI one cycle
 // ======================================================================================
+    val ordinaryReady = io.cmdGen.indices.map { i =>
+        !io.cmdGen(i).speculative && (legalAct(i) || legalPre(i) || legalCas(i))
+    }.reduce(_ || _)
+    for (i <- io.cmdGen.indices) {
+        val permit = !io.cmdGen(i).speculative || !ordinaryReady
+        actArb.io.requests(i) := legalAct(i) && permit
+        preArb.io.requests(i) := legalPre(i) && permit
+        casArb.io.requests(i) := legalCas(i) && permit
+        when(ordinaryReady && io.cmdGen(i).speculative) {
+            assert(!io.cmdGen(i).actResp && !io.cmdGen(i).preResp && !io.cmdGen(i).casResp)
+        }
+    }
     val cmdGens = io.cmdGen
     val actReqR = RegNext(hasAct)
     // val actBgR  = RegNext(actChosen(BGBITS - 1, 0))

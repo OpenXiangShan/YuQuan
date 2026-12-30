@@ -28,6 +28,7 @@ class McPrefetchIdleMonitor extends Module {
     val maintenanceIdle = Input(Bool())
     val bypass = Input(Bool())
     val idle = Output(Bool())
+    val writesClear = Output(Bool())
     val unsafe = Output(Bool())
     val readPending = Output(UInt(32.W))
     val writePending = Output(UInt(32.W))
@@ -53,6 +54,8 @@ class McPrefetchIdleMonitor extends Module {
     .elsewhen(recovery =/= 0.U) { recovery := recovery - 1.U }
   io.readPending := reads
   io.writePending := writes
+  io.writesClear := !unsafe && io.bypass && writes === 0.U && recovery === 0.U &&
+    !io.aw.valid && !io.physicalWrite
   io.idle := !unsafe && io.bypass && io.maintenanceIdle && reads === 0.U && writes === 0.U &&
     recovery === 0.U && !io.ar && !io.aw.valid && !io.physicalWrite
 }

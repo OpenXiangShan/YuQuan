@@ -91,10 +91,17 @@ class GWDB extends Module{
             wdata := io.DataEnqFromAddrap.bits.wdata
             wstrb := io.DataEnqFromAddrap.bits.wstrb
         }
-        dataMem.do_readWrite(AddrQueue.io.deq.bits,wdata,!AddrQueue.io.deq.bits(MaxBit-1) &((io.AddrmapCmd2AS.fire & AddrQueue.io.deq.fire) | (io.CacheCmd2AS.fire & AddrQueue.io.deq.fire)),true.B)
-        wstrbMem.do_readWrite(AddrQueue.io.deq.bits,wstrb,!AddrQueue.io.deq.bits(MaxBit-1) &((io.AddrmapCmd2AS.fire & AddrQueue.io.deq.fire) | (io.CacheCmd2AS.fire & AddrQueue.io.deq.fire)),true.B)
-        dataMemAdd.do_readWrite(AddrQueue.io.deq.bits,wdata,AddrQueue.io.deq.bits(MaxBit-1) &((io.AddrmapCmd2AS.fire & AddrQueue.io.deq.fire) | (io.CacheCmd2AS.fire & AddrQueue.io.deq.fire)),true.B)
-        wstrbMemAdd.do_readWrite(AddrQueue.io.deq.bits,wstrb,AddrQueue.io.deq.bits(MaxBit-1) &((io.AddrmapCmd2AS.fire & AddrQueue.io.deq.fire) | (io.CacheCmd2AS.fire & AddrQueue.io.deq.fire)),true.B)
+        // Keep the synchronous read ports independent of these write-only ports.
+        val writeToken = AddrQueue.io.deq.bits
+        val writeFire = AddrQueue.io.deq.fire
+        when(writeFire && !writeToken(MaxBit - 1)) {
+            dataMem.write(writeToken, wdata)
+            wstrbMem.write(writeToken, wstrb)
+        }
+        when(writeFire && writeToken(MaxBit - 1)) {
+            dataMemAdd.write(writeToken, wdata)
+            wstrbMemAdd.write(writeToken, wstrb)
+        }
         //enq AddrQueue
         io.DeqtoDFI.valid := AddrQueue.io.enq.ready
         io.DeqtoDFI.wdata := Mux(RegNext(io.DeqtoDFI.valid & io.DeqtoDFI.ready) ,Mux(RegNext(io.DeqtoDFI.takeToken(MaxBit-1)),dataMemAdd.read(io.DeqtoDFI.takeToken,io.DeqtoDFI.ready&io.DeqtoDFI.valid),dataMem.read(io.DeqtoDFI.takeToken,io.DeqtoDFI.ready&io.DeqtoDFI.valid))  ,0.U.asTypeOf(io.DeqtoDFI.wdata) )

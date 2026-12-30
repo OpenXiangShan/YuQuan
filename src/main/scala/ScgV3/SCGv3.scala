@@ -36,6 +36,10 @@ class SCG_V3 extends Module {
   val WriteTokenWidth =  log2Ceil((BUNDLE_PARAM.WrSchedulerQueueDepth << (BUNDLE_PARAM.RANK_WIDTH + BUNDLE_PARAM.BG_WIDTH)) + (1<<(BUNDLE_PARAM.RANK_WIDTH + BUNDLE_PARAM.BG_WIDTH + BUNDLE_PARAM.BANK_WIDTH)))
   val io = IO(new Bundle {
     val dfi      = new dfiBundle
+    val hint = Flipped(Vec(all_bank_num, Valid(UInt(8.W))))
+    val promoted = Flipped(Valid(UInt(8.W)))
+    val ordinaryPending = Input(Vec(all_bank_num, Bool()))
+    val bankEvents = Output(Vec(all_bank_num, new OpenMc.sim.BankIssueEvents))
     val AsScgCmd = Vec(all_bank_num, Flipped(Decoupled(new fifo_adr(1))))
     val globalWdata = new globalWdataIO(WriteTokenWidth)
     val Scg2AxiRddata = Decoupled(new RdDataIO())
@@ -75,6 +79,10 @@ class SCG_V3 extends Module {
   // cmdGen
   for (i <- 0 until cmdGen.length) {
     cmdGen(i).calDone := io.scgregio.gen & io.calDone 
+    cmdGen(i).hint := io.hint(i)
+    cmdGen(i).promoted := io.promoted
+    cmdGen(i).ordinaryPending := io.ordinaryPending(i)
+    io.bankEvents(i) := cmdGen(i).events
     cmdGen(i).request :<>= io.AsScgCmd(i)
     cmdGen(i).requestID :<>= i.U.asTypeOf(cmdGen(i).requestID)
     cmdGen(i).refCtrl :<>= refresh.refCmdGen(i)
