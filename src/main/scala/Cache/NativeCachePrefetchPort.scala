@@ -20,6 +20,7 @@ class NativeCachePrefetchPort extends Bundle {
   }))
   val invalidate = Flipped(Valid(new PrefetchWriteRange))
   val evicted = Output(UInt(16.W))
+  val hitAge = Output(UInt(32.W))
   val expired = Output(UInt(16.W))
   val invalidated = Output(UInt(16.W))
 }

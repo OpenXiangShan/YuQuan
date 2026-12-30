@@ -141,6 +141,8 @@ class SharedNativeCacheArray(sets: Int, ways: Int, lifetime: Int = 4095) extends
   }
   pf.evicted := (fill && owner(fs)(fw) && tags(fs)(fw).valid && age(fs)(fw) =/= 0.U &&
     !existing.orR && !overlap((tags(fs)(fw).tag << setBits) | fs)).asUInt
+  // First eligible cycle after fill is age one, in store clock ticks.
+  pf.hitAge := (lifetime + 1).U - Mux1H(hits.asBools, age(set(pf.lookup.bits)).toSeq)
   pf.expired := PopCount(expirations)
   pf.invalidated := PopCount(invalidations)
   when(fill) { victim(fs) := (if (ways == 1) 0.U else (fw + 1.U)(wayBits - 1, 0)) }

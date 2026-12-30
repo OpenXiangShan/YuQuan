@@ -93,6 +93,8 @@ class NativePrefetchStore(entries: Int = 4096, ways: Int = 4, lifetime: Int = 40
     when(valid(s)(w) && age(s)(w) =/= 0.U) { age(s)(w) := age(s)(w) - 1.U }
     when(expirations(slot) || invalidations(slot)) { valid(s)(w) := false.B }
   }
+  // First eligible cycle after fill is age one, in store clock ticks.
+  io.hitAge := (lifetime + 1).U - Mux1H(hits.toSeq, age(setOf(io.lookup.bits)).toSeq)
   io.expired := PopCount(expirations)
   io.invalidated := PopCount(invalidations)
   when(io.lookup.fire) {

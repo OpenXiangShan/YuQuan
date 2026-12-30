@@ -59,6 +59,8 @@ class TimingArb extends Module{
         val phaseCtrl  = new TimingDFIPhase
         val refresh    = Flipped(new RefArbIO)
         val parameters = Input(new TCtime)
+        val normalWaitSpecTiming = Output(Vec(allBankNum, Bool()))
+        val normalWaitSpecDataBus = Output(Vec(allBankNum, Bool()))
     })
 
 // ======================================================================================
@@ -159,6 +161,29 @@ class TimingArb extends Module{
         val wtrOK = wtrlTimer(rankBg) === 0.U & wtrsTimer === 0.U
         rcdTimer(idx) === 0.U & Mux(sameRank , Mux(sameBG , ccdlTimer === 0.U , ccdsTimer === 0.U ) & Mux(read , wtrOK, rtwTimer === 0.U ),
                                                Mux(read,rtrDiffRankTimer === 0.U & wtrDiffRankTimer === 0.U & wtrOK , wtwDiffRankTimer === 0.U & rtwDiffRankTimer === 0.U & rtwTimer === 0.U))
+    }
+
+    // Shadow only the provenance of existing timers. Count overlapping constraints,
+    // not incremental latency: another timer or arbiter can independently block a grant.
+    val lastActSpec = RegEnable(io.cmdGen(actChosen).speculative, false.B, hasAct)
+    val lastCasSpec = RegEnable(io.cmdGen(casChosen).speculative, false.B, hasCas)
+    val lastReadSpec = RegEnable(io.cmdGen(casChosen).speculative, false.B, hasCas && io.cmdGen(casChosen).casRead)
+    for ((cmd, i) <- io.cmdGen.zipWithIndex) {
+        val actSpec = RegEnable(cmd.speculative, false.B, cmd.actResp)
+        val preSpec = RegEnable(cmd.speculative, false.B, cmd.preResp)
+        val readSpec = RegEnable(cmd.speculative, false.B, cmd.casResp && cmd.casRead)
+        val sameRank = (i >> (BABITS + BGBITS)).U === PreviousCas.rank
+        val bg = ((i >> BABITS) & ((1 << BGBITS) - 1)).U
+        val sameActGroup = (i >> (BABITS + BGBITS)).U === PreviousAct.rank && bg === PreviousAct.bg
+        val preWait = cmd.preReq && ((readSpec && rtpTimer(i).orR) || (actSpec && rasTimer(i).orR))
+        val actWait = cmd.actReq && ((preSpec && rpTimer(i).orR) ||
+            (lastActSpec && Mux(sameActGroup, rrdlTimer.orR, rrdsTimer.orR)))
+        val spacing = sameRank && lastCasSpec && Mux(bg === PreviousCas.bg, ccdlTimer.orR, ccdsTimer.orR)
+        val turnaround = lastReadSpec && Mux(cmd.casRead, !sameRank && rtrDiffRankTimer.orR,
+            rtwTimer.orR || (!sameRank && rtwDiffRankTimer.orR))
+        io.normalWaitSpecDataBus(i) := !cmd.speculative && cmd.casReq && (spacing || turnaround)
+        io.normalWaitSpecTiming(i) := !cmd.speculative && (preWait || actWait ||
+            (cmd.casReq && actSpec && rcdTimer(i).orR))
     }
 
     // Qualify before arbitration: a speculative ACT must not beat a legal

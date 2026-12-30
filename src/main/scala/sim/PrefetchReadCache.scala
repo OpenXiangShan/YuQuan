@@ -16,7 +16,34 @@ class PrefetchBankView extends Bundle {
   val open = Vec(32, Valid(UInt(16.W)))
 }
 
+// Observe grants strictly before the binding edge. Row hits need no ACT.
+// Clear both bits on token reuse, even if another channel grants on this edge.
+class PrefetchBindPhase(channels: Int) extends Module {
+  val io = IO(new Bundle {
+    val issue = Flipped(Valid(UInt(8.W)))
+    val act = Flipped(Vec(channels, Valid(UInt(8.W))))
+    val rd = Flipped(Vec(channels, Valid(UInt(8.W))))
+    val bindIndex = Input(UInt(8.W))
+    val actSeen = Output(Bool())
+    val rdSeen = Output(Bool())
+  })
+  private val clear = Mux(io.issue.valid, UIntToOH(io.issue.bits, 256), 0.U(256.W))
+  for ((ports, seen) <- Seq(io.act -> io.actSeen, io.rd -> io.rdSeen)) {
+    val history = RegInit(0.U(256.W))
+    val set = ports.map(g => Mux(g.valid, UIntToOH(g.bits, 256), 0.U(256.W))).reduce(_ | _)
+    history := (history | set) & ~clear
+    seen := history(io.bindIndex)
+  }
+}
+
 class BankIssueEvents extends Bundle {
+  val hintIndex = UInt(8.W)
+  val normalWaitSpecDataBus = Bool()
+  val normalWaitSpecTiming = Bool()
+  val specPreRowRevisit = Bool()
+  val normalCmdWaitAfterSpec = Bool()
+  val normalCasWaitAfterSpecRd = Bool()
+  val normalWaitSpecBank = Bool()
   val specPre = Bool()
   val specAct = Bool()
   val specRd = Bool()
@@ -29,6 +56,29 @@ class BankIssueEvents extends Bundle {
 }
 
 class PrefetchEvents extends Bundle {
+  val issueIndex = UInt(8.W)
+  val normalWaitSpecDataBus = UInt(16.W)
+  val normalWaitSpecTiming = UInt(16.W)
+  val bindIndex = UInt(8.W)
+  val inflightBindLeadCycles = UInt(32.W)
+  val readyHitLeadMcCycles = UInt(32.W)
+  val specPreRowRevisit = UInt(16.W)
+  val normalCmdWaitAfterSpec = UInt(16.W)
+  val normalCasWaitAfterSpecRd = UInt(16.W)
+  val normalWaitSpecBank = UInt(16.W)
+  val bindBeforeAct = UInt(16.W)
+  val bindAfterAct = UInt(16.W)
+  val bindAfterRd = UInt(16.W)
+  val bindPhaseUnknown = UInt(16.W)
+  val unusedSpecRd = UInt(32.W)
+  val bindLead0To4 = UInt(16.W)
+  val bindLead5To8 = UInt(16.W)
+  val bindLead9To16 = UInt(16.W)
+  val bindLead17To32 = UInt(16.W)
+  val bindLead33To64 = UInt(16.W)
+  val bindLead65To128 = UInt(16.W)
+  val bindLead129To256 = UInt(16.W)
+  val bindLeadOver256 = UInt(16.W)
   val specPre = UInt(16.W)
   val specAct = UInt(16.W)
   val specRd = UInt(16.W)
@@ -170,6 +220,9 @@ class PrefetchReadCache(
   completed.fill.bits := 0.U.asTypeOf(completed.fill.bits)
   io.events.unusedEvicted := completed.evicted
   io.events.unusedExpired := completed.expired
+  // Only completed lines can be retired here; in-flight poisoning is counted at return.
+  io.events.unusedSpecRd := completed.evicted +& completed.expired +& completed.invalidated +&
+    io.events.discardedOnReturn +& io.events.retryBoundRead
 
   val free :: candidate :: filling :: Nil = Enum(3)
   val state = RegInit(VecInit(Seq.fill(entries)(free)))
@@ -429,6 +482,7 @@ class PrefetchReadCache(
     poison(issueIndex) := false.B
     error(issueIndex) := false.B
     fillBeat(issueIndex) := false.B
+    io.events.issueIndex := issueIndex
     io.events.issued := 1.U
   }
   when(io.up.ar.fire && localHit) {
@@ -441,9 +495,21 @@ class PrefetchReadCache(
     boundIndex := requestIndex
     when(!readyHit) { boundTick := cycleTick }
     when(readyHit) {
+      io.events.readyHitLeadMcCycles := completed.hitAge
       io.events.readyHit := 1.U
     }.otherwise {
       io.events.inflightBind := 1.U
+      io.events.bindIndex := requestIndex
+      val lead = cycleTick - issueTick(requestIndex)
+      io.events.inflightBindLeadCycles := lead
+      io.events.bindLead0To4 := lead >= 0.U && lead <= 4.U
+      io.events.bindLead5To8 := lead >= 5.U && lead <= 8.U
+      io.events.bindLead9To16 := lead >= 9.U && lead <= 16.U
+      io.events.bindLead17To32 := lead >= 17.U && lead <= 32.U
+      io.events.bindLead33To64 := lead >= 33.U && lead <= 64.U
+      io.events.bindLead65To128 := lead >= 65.U && lead <= 128.U
+      io.events.bindLead129To256 := lead >= 129.U && lead <= 256.U
+      io.events.bindLeadOver256 := lead >= 257.U
     }
   }
 

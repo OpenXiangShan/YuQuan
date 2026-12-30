@@ -545,10 +545,37 @@ class YuQuanDualChannel(
   io.prefetchEvents.specOccupied := Mux(mcClkEn, PopCount(bankEvents.map(_.specOccupied)), 0.U)
   io.prefetchEvents.orderedDrain := Mux(mcClkEn, PopCount(bankEvents.map(_.orderedDrain)), 0.U)
 
+  io.prefetchEvents.specPreRowRevisit := Mux(mcClkEn, PopCount(bankEvents.map(_.specPreRowRevisit)), 0.U)
+  io.prefetchEvents.normalCmdWaitAfterSpec := Mux(mcClkEn, PopCount(bankEvents.map(_.normalCmdWaitAfterSpec)), 0.U)
+  io.prefetchEvents.normalCasWaitAfterSpecRd := Mux(mcClkEn, PopCount(bankEvents.map(_.normalCasWaitAfterSpecRd)), 0.U)
+  io.prefetchEvents.normalWaitSpecBank := Mux(mcClkEn, PopCount(bankEvents.map(_.normalWaitSpecBank)), 0.U)
+
+  io.prefetchEvents.normalWaitSpecTiming := Mux(mcClkEn, PopCount(bankEvents.map(_.normalWaitSpecTiming)), 0.U)
+  io.prefetchEvents.normalWaitSpecDataBus := Mux(mcClkEn, PopCount(bankEvents.map(_.normalWaitSpecDataBus)), 0.U)
+  private val ev = prefetch.io.events
+  private val phase = Module(new PrefetchBindPhase(channels.size))
+  phase.io.issue.valid := ev.issued.orR
+  phase.io.issue.bits := ev.issueIndex
+  phase.io.bindIndex := ev.bindIndex
+  for ((ch, i) <- channels.zipWithIndex) {
+    // The channel arbiter grants at most one ACT and one RD per MC edge.
+    val banks = ch.io.bankEvents.toSeq
+    for ((dst, grants) <- Seq(phase.io.act(i) -> banks.map(_.specAct), phase.io.rd(i) -> banks.map(_.specRd))) {
+      dst.valid := mcClkEn && grants.reduce(_ || _)
+      dst.bits := Mux1H(grants, banks.map(_.hintIndex))
+    }
+  }
+  private val boundNow = ev.inflightBind.orR && bankAware.B
+  io.prefetchEvents.bindBeforeAct := boundNow && !phase.io.actSeen && !phase.io.rdSeen
+  io.prefetchEvents.bindAfterAct := boundNow && phase.io.actSeen && !phase.io.rdSeen
+  io.prefetchEvents.bindAfterRd := boundNow && phase.io.rdSeen
+  io.prefetchEvents.bindPhaseUnknown := ev.inflightBind.orR && !bankAware.B
+
   val nativeStoreRouter = Module(new DualNativePrefetchRouter)
   nativeStoreRouter.io.up <> prefetch.io.nativeStore.get
   nativeStoreRouter.io.channel.zip(channels).foreach { case (out, channel) => out <> channel.io.prefetchStore }
   io.prefetchEvents.discardedOnReturn := prefetch.io.events.discardedOnReturn +& nativeStoreRouter.io.discardedFill.asUInt
+  io.prefetchEvents.unusedSpecRd := ev.unusedSpecRd + nativeStoreRouter.io.discardedFill.asUInt
   io.prefetchEvents.backendUnsafeChannelCycles := PopCount(channels.map(_.io.prefetchIdleUnsafe))
   private val frontend = prefetch.io.down
 

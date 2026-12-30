@@ -44,6 +44,7 @@ class NativePrefetchClockBridge extends Module {
   io.up.response.valid := io.down.response.valid && io.tick
   io.down.response.ready := io.up.response.ready && io.tick
   io.up.evicted := Mux(io.tick, io.down.evicted, 0.U)
+  io.up.hitAge := io.down.hitAge
   io.up.expired := Mux(io.tick, io.down.expired, 0.U)
   io.up.invalidated := Mux(io.tick, io.down.invalidated, 0.U)
 }
@@ -99,6 +100,7 @@ class DualNativePrefetchRouter extends Module {
   io.up.response.valid := VecInit(io.channel.map(_.response.valid))(responseChannel)
   io.up.response.bits := VecInit(io.channel.map(_.response.bits))(responseChannel)
   io.up.evicted := io.channel.map(_.evicted).reduce(_ +& _)
+  io.up.hitAge := VecInit(io.channel.map(_.hitAge))(lookupChannel)
   io.up.expired := io.channel.map(_.expired).reduce(_ +& _)
   io.up.invalidated := io.channel.map(_.invalidated).reduce(_ +& _)
 }

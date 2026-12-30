@@ -221,6 +221,27 @@ class CommandGen extends Module{
     io.arb.preReq := !blocked && state === FSM.PRE_ISSUE
     io.arb.casReq := !blocked && state === FSM.CAS_ISSUE
     
+    // Observational only: revisit and wait overlap are not causal delay estimates.
+    io.events.hintIndex := index
+    io.events.normalWaitSpecDataBus := false.B // populated at the timing arbiter
+    io.events.normalWaitSpecTiming := false.B // populated at the timing arbiter
+    val closedRow = RegEnable(rowState.row, io.events.specPre && rowState.valid)
+    val watchRow = RegInit(false.B)
+    when(io.events.specPre && rowState.valid) { watchRow := true.B }
+    // Sample at admission, before the ordinary request can close the new row itself.
+    when(io.refCtrl.preIss || curReq.io.enq.fire) { watchRow := false.B }
+    io.events.specPreRowRevisit := watchRow && curReq.io.enq.fire && io.request.bits.adr.row === closedRow
+    val lastWasSpec = RegInit(false.B)
+    val lastWasSpecRd = RegInit(false.B)
+    when(io.arb.preResp || io.arb.actResp || io.arb.casResp || io.refCtrl.preIss) {
+        lastWasSpec := active && !bound && !io.refCtrl.preIss
+        lastWasSpecRd := io.events.specRd
+    }
+    val casWait = io.arb.casReq && !io.arb.casResp
+    io.events.normalCmdWaitAfterSpec := curReq.io.deq.valid && lastWasSpec &&
+        (casWait || (io.arb.actReq && !io.arb.actResp) || (io.arb.preReq && !io.arb.preResp))
+    io.events.normalCasWaitAfterSpecRd := curReq.io.deq.valid && lastWasSpecRd && casWait
+    io.events.normalWaitSpecBank := ordinary && !canQueue && curReq.io.enq.ready && !bound
     io.events.specPre := active && !bound && io.arb.preResp
     io.events.specAct := active && !bound && io.arb.actResp
     io.events.specRd := active && !bound && complete

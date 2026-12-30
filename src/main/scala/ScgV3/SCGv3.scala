@@ -83,6 +83,8 @@ class SCG_V3 extends Module {
     cmdGen(i).promoted := io.promoted
     cmdGen(i).ordinaryPending := io.ordinaryPending(i)
     io.bankEvents(i) := cmdGen(i).events
+    io.bankEvents(i).normalWaitSpecDataBus := timingArb.normalWaitSpecDataBus(i)
+    io.bankEvents(i).normalWaitSpecTiming := timingArb.normalWaitSpecTiming(i)
     cmdGen(i).request :<>= io.AsScgCmd(i)
     cmdGen(i).requestID :<>= i.U.asTypeOf(cmdGen(i).requestID)
     cmdGen(i).refCtrl :<>= refresh.refCmdGen(i)
