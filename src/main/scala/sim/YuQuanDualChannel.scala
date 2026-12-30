@@ -209,6 +209,9 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
     val apbCtrl   = Input(new YuQuanApbCtrlIO)
     val apbPready = Output(Bool())
     val apbPrdata = Output(UInt(32.W))
+    val prefetchIdle = Output(Bool())
+    val prefetchIdleUnsafe = Output(Bool())
+    val prefetchStore = new NativeCachePrefetchPort
     val dfi       = new YuQuanDfiHostIO
   })
 
@@ -222,6 +225,10 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   mc.io.clk          := io.mcClk
   mc.io.rst          := mcReset
   mc.io.mig_phy_done := true.B
+  val nativePrefetchClock = Module(new NativePrefetchClockBridge)
+  nativePrefetchClock.io.tick := io.mcClkEn
+  nativePrefetchClock.io.up <> io.prefetchStore
+  nativePrefetchClock.io.down <> mc.io.prefetchStore
   mc.io.apb.pclk     := io.mcClk
   mc.io.apb.presetn  := !reset.asBool
   mc.io.apb.paddr    := io.apbCtrl.paddr
@@ -248,6 +255,12 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   io.axi.b   <> bQ.io.deq
   arQ.io.enq <> io.axi.ar
   io.axi.r   <> rQ.io.deq
+
+  io.prefetchIdleUnsafe := mc.io.prefetchIdleUnsafe
+
+  // Include all root-domain bridge queues: a gap at AXI ingress is not idle.
+  io.prefetchIdle := mc.io.prefetchIdle && !awQ.io.deq.valid && !wQ.io.deq.valid &&
+    !bQ.io.deq.valid && !arQ.io.deq.valid && !rQ.io.deq.valid
 
   // Registered AW-before-W ordering counter in mcClk domain (avoids combinational awready -> wvalid)
   private val wAllowed = Wire(Bool())
@@ -407,6 +420,8 @@ class YuQuanDualChannel(
     val mcClk        = Input(Clock())
     val mcClkEn      = Output(Bool())
     val trainingOver = Output(Bool())
+    val prefetchEnable = Input(Bool())
+    val prefetchEvents = Output(new PrefetchEvents)
     val dfi          = Vec(2, new YuQuanDfiHostIO)
   })
 
@@ -493,14 +508,53 @@ class YuQuanDualChannel(
     ch.io.dfi     <> io.dfi(idx)
   }
 
+  // Decode message envelopes and retain speculative data inside the controller.
+  // Ordinary AXI IDs must stay below the reserved speculative token tail.
+  // At most routeFifoDepth ordinary B owners plus one AW hold and one
+  // not-yet-accepted AW offer, plus four local hints. Metadata is not a credit limit.
+  private val prefetch = Module(new YuQuanPrefetchController(
+    writeSlots = 1 << log2Ceil(routeFifoDepth + 6), externalNativeStore = true
+  ))
+  prefetch.io.up <> io.axi
+  prefetch.io.enable := io.prefetchEnable
+  io.prefetchEvents := prefetch.io.events
+  val nativeStoreRouter = Module(new DualNativePrefetchRouter)
+  nativeStoreRouter.io.up <> prefetch.io.nativeStore.get
+  nativeStoreRouter.io.channel.zip(channels).foreach { case (out, channel) => out <> channel.io.prefetchStore }
+  io.prefetchEvents.discardedOnReturn := prefetch.io.events.discardedOnReturn +& nativeStoreRouter.io.discardedFill.asUInt
+  io.prefetchEvents.backendUnsafeChannelCycles := PopCount(channels.map(_.io.prefetchIdleUnsafe))
+  private val frontend = prefetch.io.down
+
   // 3. Dual-channel AXI4 routing and in-order response merging
   private val wRouteQ = Module(new Queue(Bool(), routeFifoDepth, pipe = false, flow = false))
   private val bRouteQ = Module(new Queue(Bool(), routeFifoDepth, pipe = false, flow = false))
   private val rRouteQ = Module(new Queue(Bool(), routeFifoDepth, pipe = false, flow = false))
 
-  routeAddr(io.axi.aw, channels.map(_.io.axi.aw), Seq(wRouteQ.io.enq, bRouteQ.io.enq))
-  routeBySel(io.axi.w, channels.map(_.io.axi.w), wRouteQ.io.deq, (w: YuQuanAxiWBits) => w.last)
-  mergeBySel(io.axi.b, channels.map(_.io.axi.b), bRouteQ.io.deq, (_: YuQuanAxiBBits) => true.B)
-  routeAddr(io.axi.ar, channels.map(_.io.axi.ar), Seq(rRouteQ.io.enq))
-  mergeBySel(io.axi.r, channels.map(_.io.axi.r), rRouteQ.io.deq, (r: YuQuanAxiRBits) => r.last)
+  routeAddr(frontend.aw, channels.map(_.io.axi.aw), Seq(wRouteQ.io.enq, bRouteQ.io.enq))
+  routeBySel(frontend.w, channels.map(_.io.axi.w), wRouteQ.io.deq, (w: YuQuanAxiWBits) => w.last)
+  mergeBySel(frontend.b, channels.map(_.io.axi.b), bRouteQ.io.deq, (_: YuQuanAxiBBits) => true.B)
+  private val readRouter = Module(new PrefetchReadRouter)
+  readRouter.io.normal <> frontend.ar
+  readRouter.io.speculative <> prefetch.io.speculative
+  readRouter.io.channel.zip(channels).foreach { case (out, channel) => out <> channel.io.axi.ar }
+  readRouter.io.route <> rRouteQ.io.enq
+  prefetch.io.backendIdle := io.trainingOver && channels.map(_.io.prefetchIdle).reduce(_ && _) &&
+    !wRouteQ.io.deq.valid && !bRouteQ.io.deq.valid && !rRouteQ.io.deq.valid &&
+    readRouter.io.ordinaryEmpty
+  private val responseRouter = Module(new PrefetchResponseRouter)
+  responseRouter.io.channel.zip(channels).foreach { case (in, channel) => in <> channel.io.axi.r }
+  responseRouter.io.route <> rRouteQ.io.deq
+  frontend.r <> responseRouter.io.out
+  private val commands = Module(new DfiCommandObserver)
+  commands.io.mcEdge := mcClkEn
+  for (ch <- 0 until 2) {
+    commands.io.command(ch).valid := io.dfi(ch).req.cmdValid(1, 0)
+    commands.io.command(ch).kinds := io.dfi(ch).req.cmdKind(7, 0)
+  }
+  io.prefetchEvents.physicalReadCommands := commands.io.events.readCommands
+  io.prefetchEvents.physicalWriteCommands := commands.io.events.writeCommands
+  io.prefetchEvents.physicalActivateCommands := commands.io.events.activateCommands
+  io.prefetchEvents.physicalPrechargeCommands := commands.io.events.prechargeCommands
+  io.prefetchEvents.physicalRefreshCommands := commands.io.events.refreshCommands
+
 }

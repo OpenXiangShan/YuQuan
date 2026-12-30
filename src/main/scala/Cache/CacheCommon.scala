@@ -57,10 +57,10 @@ class MSHRInfo extends CacheBundle{
 
 trait CacheConst {
     // Config
-    val TotalSize = 64  // B
+    val TotalSize = 1024 * 1024 // Bytes per channel; two channels share a 2 MiB total.
     val PAddrBits = BUNDLE_PARAM.ADDR_WIDTH
     val LineSize = 64   // Byte
-    val Ways = 1
+    val Ways = 4
     val Banks = 1
     val nMissEntries = 64
 

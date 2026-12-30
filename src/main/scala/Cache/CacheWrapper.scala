@@ -69,6 +69,8 @@ class MissRegister extends CacheModule {
 }
 
 sealed class CacheWraperIO extends CacheBundle {
+    val prefetch = new NativeCachePrefetchPort
+    val prefetchMode = Input(Bool())
     // Interface With AddrMap
     val RdCmdFromAddrMap = Flipped(Decoupled(new SplitCmdIO))
     val RdData2AddrMap = Decoupled(new RdDataIO)
@@ -91,8 +93,9 @@ class CacheWraper extends CacheModule {
     val writeCombineBuf = Module(new WCB_by(wcb_depth = 1))
     val missRegister = Module(new MSHR_by(mshr_depth = 1))
 
-    val tagArray = Module(new BankedTagArray_by)
-    val dataArray = Module(new BankedDataArray_by)
+    require(Banks == 1, "Shared prefetch array currently supports the native single bank")
+    val sharedArray = Module(new SharedNativeCacheArray(BankSets, Ways))
+    sharedArray.io.prefetch <> io.prefetch
 
     requestQueue.io.RdCmdFromAddrMap <> io.RdCmdFromAddrMap
     requestQueue.io.WrCmdFromAddrMap <> io.WrCmdFromAddrMap
@@ -132,10 +135,25 @@ class CacheWraper extends CacheModule {
     dataWriteArb.io.in(0) <> refillPipe.io.dataWriteBus.req
     dataWriteArb.io.in(1) <> mainPipe.io.dataWriteBus.req
 
-    tagArray.io.read <> mainPipe.io.tagReadBus.req
-    tagArray.io.write <> tagWriteArb.io.out
-    dataArray.io.read <> mainPipe.io.dataReadBus.req
-    dataArray.io.write <> dataWriteArb.io.out
-    mainPipe.io.tagReadBus.resp := tagArray.io.resp.asTypeOf(new TagReadResult)
-    mainPipe.io.dataReadBus.resp := dataArray.io.resp
+    // Bypass mode leaves the original native pipeline inactive. Its S1 has
+    // an unconditional read-valid, so mask that idle activity, not normal work.
+    sharedArray.io.normalTagRead.valid := mainPipe.io.tagReadBus.req.valid && !io.prefetchMode
+    sharedArray.io.normalTagRead.bits := mainPipe.io.tagReadBus.req.bits.set
+    mainPipe.io.tagReadBus.req.ready := sharedArray.io.normalTagRead.ready
+    sharedArray.io.normalTagWrite.valid := tagWriteArb.io.out.valid
+    sharedArray.io.normalTagWrite.bits.set := tagWriteArb.io.out.bits.set
+    sharedArray.io.normalTagWrite.bits.waymask := tagWriteArb.io.out.bits.waymask
+    sharedArray.io.normalTagWrite.bits.data := tagWriteArb.io.out.bits.wdata.asTypeOf(sharedArray.io.normalTagWrite.bits.data)
+    tagWriteArb.io.out.ready := sharedArray.io.normalTagWrite.ready
+    sharedArray.io.normalDataRead.valid := mainPipe.io.dataReadBus.req.valid && !io.prefetchMode
+    sharedArray.io.normalDataRead.bits := mainPipe.io.dataReadBus.req.bits.set
+    mainPipe.io.dataReadBus.req.ready := sharedArray.io.normalDataRead.ready
+    sharedArray.io.normalDataWrite.valid := dataWriteArb.io.out.valid
+    sharedArray.io.normalDataWrite.bits.set := dataWriteArb.io.out.bits.set
+    sharedArray.io.normalDataWrite.bits.waymask := dataWriteArb.io.out.bits.waymask
+    sharedArray.io.normalDataWrite.bits.data := dataWriteArb.io.out.bits.wdata
+    dataWriteArb.io.out.ready := sharedArray.io.normalDataWrite.ready
+    mainPipe.io.tagReadBus.resp := sharedArray.io.normalTagResponse.asTypeOf(new TagReadResult)
+    mainPipe.io.dataReadBus.resp.dataWays := sharedArray.io.normalDataResponse
+
 }

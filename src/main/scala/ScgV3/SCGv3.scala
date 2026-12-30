@@ -45,6 +45,7 @@ class SCG_V3 extends Module {
     val schedulerPendingSameRowHit = Flipped(Vec(all_bank_num, Bool()))
     val openRowState = Vec(all_bank_num, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W)))
     val calDone     = Flipped(Bool())
+    val prefetchIdle = Output(Bool())
   })
   dontTouch(io)
   io.dfi := DontCare
@@ -64,6 +65,7 @@ class SCG_V3 extends Module {
 //==============================================================================================
 //                         feed sub modules' input ports
 //==============================================================================================
+  io.prefetchIdle := refresh.prefetchIdle && !ddr_init.init_in_progress
   val dfiHasWrite = phaseCtrl.dfi_write_ph.reduce(_|_)
   val dfiHasRead  = phaseCtrl.dfi_read_ph.reduce(_|_)
   io.globalWdata.ready := dfiHasWrite

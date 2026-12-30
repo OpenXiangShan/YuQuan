@@ -91,26 +91,15 @@ class BankedDataArray_by extends CacheModule {
         })
 
         // multiways data bank
-        val data_bank = Module(new SRAMTemplate_by(
-            Bits(CacheLineBits.W),
-            set = BankSets,
-            way = Ways,
-            shouldReset = false,
-            holdRead = false,
-            singlePort = true
-        ))
-
-        data_bank.io.w.req.valid := io.w.en
-        data_bank.io.w.req.bits.apply(
-            setIdx = io.w.set,
-            data = io.w.data,
-            waymask = io.w.waymask
-        )
-        data_bank.io.r.req.valid := io.r.en
-        data_bank.io.r.req.bits.apply(setIdx = io.r.set)
-
-        io.r.dataWays := data_bank.io.r.resp.data
-        io.r.ready := data_bank.io.r.req.ready
+        val data_bank = Module(new NativeCacheDataArray(BankSets, Ways))
+        data_bank.io.write.valid := io.w.en
+        data_bank.io.write.bits.set := io.w.set
+        data_bank.io.write.bits.waymask := io.w.waymask
+        data_bank.io.write.bits.data := io.w.data
+        data_bank.io.read.valid := io.r.en
+        data_bank.io.read.bits := io.r.set
+        io.r.dataWays := data_bank.io.data
+        io.r.ready := data_bank.io.read.ready
         
     }
 
