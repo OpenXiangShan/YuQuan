@@ -45,6 +45,8 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
     val SchedulerQueueIsEmpty = Bool()
     val scgOpenRowState = Flipped(Vec(allBankNum, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W))))
     val pendingSameRowHit = Output(Vec(allBankNum, Bool()))
+    val readPulse = Input(Vec(allBankNum, new RlpReadPulse))
+    val scgRowSwitchBlocked = Input(Vec(allBankNum, Bool()))
   })
   val inAdapter = Module(new CmdDispatcher(fTokLen, cTokLen,WfTokLen, WcTokLen)).io
   val confCtrl  = Seq.fill(bgNum)(Module(new ConflictCtrl(gen = inAdapter.Cmd2Conf(0).bits.cloneType))).map(_.io)
@@ -56,9 +58,10 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
   private val fired = rdSt.map(_.cmdIn)
   events := VecInit(RlpEvent.names.map(name => PopCount(results.map(_ === RlpEvent.code(name)))) ++ Seq(
     PopCount(fired.map(_.fire)),
+    PopCount(readStations.flatMap(_.switchCandidates.toSeq)),
     PopCount(fired.map(c => c.fire && c.bits.pri === 3.U)),
     PopCount(fired.map(c => c.fire && (c.bits.pri === 1.U || c.bits.pri === 2.U)))
-  ))
+  ) ++ RlpEvent.late.indices.map(k => readStations.map(_.lateEvents(k)).reduce(_ +& _)))
   val wrSt = Seq.fill(bgNum)(Module(new CmdStation(entNum = WrentNum, gen = confCtrl(0).cmdOut.bits.cloneType, org, 2, WrentNum))).map(_.io)
   val rwSwitch = Module(new RWSwitch(org)).io
 //------------------------------------------------------------
@@ -88,6 +91,10 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
     confCtrl(i).cmdOut.ready := Mux(confCtrl(i).cmdOut.bits.isRd, rdSt(i).cmdIn.ready, wrSt(i).cmdIn.ready)
     for (j <- 0 until baPerBg) {
       val bankIdx = i * baPerBg + j
+      rdSt(i).readPulse(j) := io.readPulse(bankIdx)
+      wrSt(i).readPulse(j) := 0.U.asTypeOf(new RlpReadPulse)
+      rdSt(i).blockSwitch(j) := io.scgRowSwitchBlocked(bankIdx) || wrSt(i).pendingSameRowHit(j)
+      wrSt(i).blockSwitch(j) := true.B
       rdSt(i).openRowProbe(j).valid := io.scgOpenRowState(bankIdx).valid
       rdSt(i).openRowProbe(j).bits := io.scgOpenRowState(bankIdx).bits
       wrSt(i).openRowProbe(j).valid := io.scgOpenRowState(bankIdx).valid

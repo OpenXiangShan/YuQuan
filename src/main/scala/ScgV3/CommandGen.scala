@@ -58,6 +58,7 @@ class CommandGen extends Module{
         val clspgTmInit    = Input(UInt(9.W))
         val prePolicy      = Input(UInt(2.W))
         val pendingSameRowHit = Input(Bool())
+        val rowSwitchBlocked = Output(Bool())
         val openRowState   = Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W))
         val perf = Output(new OpenMc.sim.BankPerfSample)
         val statis         = Output(new CmdGenStatis)
@@ -216,6 +217,8 @@ class CommandGen extends Module{
     
     io.refCtrl.ack := state === FSM.REF
     io.openRowState.valid := rowState.valid
+    // Derived from bank state, not the incoming address or arbitration result.
+    io.rowSwitchBlocked := io.refCtrl.block || (state =/= FSM.QUERY_ROW && state =/= FSM.CAS_ISSUE)
     io.openRowState.bits := rowState.row
 
     io.statis.actCnt := statis.actCnt

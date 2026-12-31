@@ -144,6 +144,12 @@ class mc_top(observe: Boolean = false) extends RawModule {
         u_scg.io.SchedulerQueueIsEmpty <> u_scheduler.io.SchedulerQueueIsEmpty
         u_scg.io.schedulerPendingSameRowHit <> u_scheduler.io.pendingSameRowHit
         u_scheduler.io.scgOpenRowState <> u_scg.io.openRowState
+        u_scheduler.io.readPulse.zip(u_scg.io.bankPerf).foreach { case (pulse, bank) =>
+            pulse.pre := bank.readNeedPre
+            pulse.act := bank.readNeedAct
+            pulse.rd := bank.readBankSamples
+        }
+        u_scheduler.io.scgRowSwitchBlocked := u_scg.io.rowSwitchBlocked
         u_scg.io.AsScgCmd zip u_scheduler.io.cmdOut foreach {case (scgCmd, schedulerCmd) =>
             scgCmd.bits.cmdtype      <> schedulerCmd.bits.isRd.asUInt
             scgCmd.bits.adr.rank     <> schedulerCmd.bits.rank

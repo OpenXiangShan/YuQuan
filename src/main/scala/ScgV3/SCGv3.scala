@@ -46,6 +46,7 @@ class SCG_V3 extends Module {
     val SchedulerQueueIsEmpty = Flipped(Bool())
     val schedulerPendingSameRowHit = Flipped(Vec(all_bank_num, Bool()))
     val openRowState = Vec(all_bank_num, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W)))
+    val rowSwitchBlocked = Output(Vec(all_bank_num, Bool()))
     val calDone     = Flipped(Bool())
   })
   dontTouch(io)
@@ -85,6 +86,7 @@ class SCG_V3 extends Module {
     cmdGen(i).prePolicy := io.scgregio.prePolicy
     cmdGen(i).pendingSameRowHit := io.schedulerPendingSameRowHit(i)
     io.openRowState(i).valid := cmdGen(i).openRowState.valid
+    io.rowSwitchBlocked(i) := cmdGen(i).rowSwitchBlocked
     io.openRowState(i).bits := cmdGen(i).openRowState.bits
     statistics.bankStatis(i) := cmdGen(i).statis
   }

@@ -95,13 +95,26 @@ object StationOrg extends Enumeration {
 // Mutually exclusive outcomes, at most one event per bank handshake.
 object RlpEvent {
   val names = Seq("same_row_override", "closed_row_override", "locality_reject",
-    "dependency_reject", "bypass_cap_reject", "conflict_reject", "open_row_reject")
+    "dependency_reject", "bypass_cap_reject", "conflict_reject", "open_row_reject",
+    "switch_row_override", "base_row_reject")
+  val width = log2Ceil(names.size + 1)
   def code(name: String): UInt = {
     require(names.contains(name))
-    (names.indexOf(name) + 1).U(3.W)
+    (names.indexOf(name) + 1).U(width.W)
   }
-  val counters = names.map("rlp_" + _) ++ Seq("rlp_station_total", "rlp_station_demand", "rlp_station_pf")
-  def counts = Vec(counters.size, UInt(8.W))
+  val late = Seq("pf_need_act", "pf_need_pre", "pf_dispatch_to_act_cycles",
+    "late_demand_before_pre", "late_demand_after_pre", "late_demand_no_pre",
+    "late_demand_same_row", "late_demand_other_row", "late_demand_eligible",
+    "late_act_opportunity", "early_act_opportunity", "late_demand_wait_cycles", "late_demand_wait_samples")
+  val counters = names.map("rlp_" + _) ++ Seq("rlp_station_total", "rlp_switch_candidate", "rlp_station_demand", "rlp_station_pf") ++ late.map("rlp_" + _)
+  // 32-bit MC intervals summed over at most 32 banks per channel.
+  def counts = Vec(counters.size, UInt(40.W))
+}
+
+class RlpReadPulse extends Bundle {
+  val pre = Bool()
+  val act = Bool()
+  val rd = Bool()
 }
 
 // per bg station, with musked age matrix
@@ -117,6 +130,8 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     val conflict      = Bool()
     val cmdOut        = Vec(flowNum, Decoupled(gen))
     val openRowProbe  = Flipped(Vec(flowNum, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W))))
+    val readPulse = Input(Vec(flowNum, new RlpReadPulse))
+    val blockSwitch = Input(Vec(flowNum, Bool()))
     val pendingSameRowHit = Output(Vec(flowNum, Bool()))
     val low           = Bool()
     val high          = Bool()
@@ -124,7 +139,10 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     val residence = Output(Vec(flowNum, UInt(32.W)))
     val VldentryNum   = UInt((log2Ceil(entNum)+1).W)
   })
-  val outcomes = IO(Output(Vec(flowNum, UInt(3.W))))
+  val lateEvents = IO(Output(Vec(RlpEvent.late.size, UInt(40.W))))
+  val outcomes = IO(Output(Vec(flowNum, UInt(RlpEvent.width.W))))
+  val switchCandidates = IO(Output(Vec(flowNum, Bool())))
+  switchCandidates.foreach(_ := false.B)
   outcomes.foreach(_ := 0.U)
   val ageMatrix = Module(new AgeDetector(entNum, 1))
   val prevRow   = RegInit(VecInit.fill(flowNum)(0.U(ROW_WIDTH.W)))
@@ -225,10 +243,15 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
         val pf = head.pri === 1.U || head.pri === 2.U
         val baseRow = VecInit(slots.map(j => live(j) && cmdSlot(j).row === head.row))
         val keep = slots.map(j => baseRow(j) && (cmdSlot(j).pri === 3.U || n(j) >= 2.U)).reduce(_ || _)
+        // A miss has already selected a different row even though PRE has not
+        // issued. Retarget only if neither station has work for the open row.
+        val hit = open.valid && head.row === open.bits
+        val switching = open.valid && !hit
+        val blocked = switching && (io.blockSwitch(i) || pendingRowHitVec(i).asUInt.orR)
         val canMove = pf && n(base) < 2.U && !(live.asUInt & confOH.asUInt).orR &&
-          Mux(open.valid, head.row === open.bits, !keep)
+          !blocked && (hit || !keep)
         val eligible = VecInit(slots.map { j =>
-          live(j) && demandReady.get(j) && ((cmdSlot(j).row === head.row) === open.valid)
+          live(j) && demandReady.get(j) && ((cmdSlot(j).row === head.row) === hit)
         })
         val altOH = ageMatrix.getMuskedOldest(~eligible.asUInt)
         val alt = OHToUInt(altOH)
@@ -236,17 +259,20 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
         val altCount = PopCount(slots.map(j => live(j) && cmdSlot(j).row === altRow))
         // One locality check per bank; if the oldest candidate fails, fall back.
         val promote = canMove && altOH.orR &&
-          (open.valid || (altCount +& 1.U) >= PopCount(baseRow))
+          (hit || (altCount +& 1.U) >= PopCount(baseRow))
         // A candidate is a dispatched bank with a prefetch baseline and at least
         // one demand of the correct row class, before checking interlocks.
         val demand = slots.map(j => live(j) && cmdSlot(j).pri === 3.U &&
-          ((cmdSlot(j).row === head.row) === open.valid)).reduce(_ || _)
+          ((cmdSlot(j).row === head.row) === hit)).reduce(_ || _)
         when(io.cmdOut(i).fire && pf && demand) {
+          switchCandidates(i) := switching
           outcomes(i) := MuxCase(RlpEvent.code("locality_reject"), Seq(
-            promote -> Mux(open.valid, RlpEvent.code("same_row_override"), RlpEvent.code("closed_row_override")),
+            promote -> Mux(hit, RlpEvent.code("same_row_override"),
+              Mux(switching, RlpEvent.code("switch_row_override"), RlpEvent.code("closed_row_override"))),
             (live.asUInt & confOH.asUInt).orR -> RlpEvent.code("conflict_reject"),
             (n(base) >= 2.U) -> RlpEvent.code("bypass_cap_reject"),
-            (open.valid && head.row =/= open.bits) -> RlpEvent.code("open_row_reject"),
+            blocked -> RlpEvent.code("open_row_reject"),
+            (!hit && keep) -> RlpEvent.code("base_row_reject"),
             !eligible.asUInt.orR -> RlpEvent.code("dependency_reject")
           ))
         }
@@ -266,6 +292,80 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     }
   }
   ageMatrix.io.deq := age_deq.asUInt
+
+  // Passive observer only: no signal below drives grant, ready, valid, or choose.
+  // The single-entry CommandGen queue keeps a dispatched read until its RD.
+  if (rlp) {
+    val rowCounts = slots.map(j => PopCount(slots.map(k => vld(k) &&
+      cmdSlot(k).bank === cmdSlot(j).bank && cmdSlot(k).row === cmdSlot(j).row)))
+    // Multiple ACT windows can leave distinct watched slots in the same bank.
+    val watch = RegInit(0.U(entNum.W))
+    val missedAt = Reg(Vec(entNum, UInt(32.W)))
+    val winners = Wire(Vec(flowNum, UInt(entNum.W)))
+    val newWatch = winners.reduce(_ | _)
+    watch := (watch & ~age_deq.asUInt) | newWatch
+    slots.foreach(j => when(newWatch(j)) { missedAt(j) := perfTick })
+    val samples = (0 until flowNum).map { i =>
+      val out = io.cmdOut(i)
+      val pulse = io.readPulse(i)
+      val tracking = RegInit(false.B)
+      val start = RegInit(0.U(32.W))
+      val sawPre = RegInit(false.B)
+      val preTick = RegInit(0.U(32.W))
+      val capped = RegInit(false.B)
+      val live = vldFlow(i).asUInt
+      val dispatched = live & age_deq.asUInt
+      val act = tracking && pulse.act
+      val pre = tracking && pulse.pre && !sawPre
+      val elapsed = perfTick - start
+      when(pre) { sawPre := true.B; preTick := perfTick }
+      when(pulse.act || pulse.rd) { tracking := false.B }
+      // RD and the replacement dispatch can coincide. The new window wins.
+      when(out.fire) {
+        tracking := out.bits.pri === 1.U || out.bits.pri === 2.U
+        start := perfTick
+        sawPre := false.B
+        capped := (dispatched & VecInit(bypass.get.map(_ >= 2.U)).asUInt).orR
+      }
+
+      // At the first ACT, the same bank cannot have dispatched another read.
+      // prevRow is the in-flight target. Unsigned ages tolerate timer wrap.
+      val target = prevRow(i)
+      val same = VecInit(cmdSlot.map(_.row === target)).asUInt
+      val demands = live & VecInit(cmdSlot.map(_.pri === 3.U)).asUInt
+      val ages = perfStart.map(t => perfTick - t)
+      val late = Mux(act, demands & VecInit(ages.map(_ < elapsed)).asUInt, 0.U)
+      val before = Mux(sawPre, late & VecInit(ages.map(_ >= (perfTick - preTick))).asUInt, 0.U)
+      val after = Mux(sawPre, late & ~before, 0.U)
+      // Replay the V2 closed-bank guards including the already removed PF.
+      val protect = capped || (live & confOH.asUInt).orR || (demands & same).orR ||
+        (live & same & VecInit(bypass.get.map(_ >= 2.U)).asUInt).orR
+      val baseCount = PopCount(live & same) +& 1.U
+      val ready = live & ~same & demandReady.get.asUInt
+      val oldest = ageMatrix.getMuskedOldest(~ready)
+      val local = VecInit(rowCounts.map(n => (n +& 1.U) >= baseCount)).asUInt
+      val legal = Mux(act && !protect, ready & local, 0.U)
+      val winner = legal & oldest
+      val opportunity = (winner & late).orR
+
+      // A slot stays allocated until dispatch. Transfer its marker to the
+      // in-flight bank on that exact handshake, before the slot can be reused.
+      winners(i) := winner & late
+      val waitingRd = RegInit(false.B)
+      val rdStart = RegInit(0.U(32.W))
+      val selected = (watch & dispatched).orR
+      when(selected) { rdStart := Mux1H(dispatched, missedAt) }
+      val done = waitingRd && pulse.rd
+      when(pulse.rd) { waitingRd := false.B }
+      when(out.fire) { waitingRd := selected }
+      Seq[UInt](act, pre, Mux(act, elapsed, 0.U), PopCount(before), PopCount(after),
+        Mux(sawPre, 0.U, PopCount(late)), PopCount(late & same), PopCount(late & ~same),
+        PopCount(late & legal), opportunity, (winner & ~late).orR, Mux(done, perfTick - rdStart, 0.U), done)
+    }
+    lateEvents := VecInit(samples.transpose.map(_.reduce(_ +& _)))
+  } else {
+    lateEvents.foreach(_ := 0.U)
+  }
 
   // low and high
   val vldNum = PopCount(vld)
