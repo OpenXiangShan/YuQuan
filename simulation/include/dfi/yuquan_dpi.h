@@ -33,6 +33,7 @@ void yuquan_dfi_cycle(uint32_t channel, uint32_t frequency, uint32_t ctrlupd_req
                       uint64_t *rddata3, uint32_t *rddata_valid, uint32_t *rddata_dbi,
                       uint32_t *ctrlupd_ack, uint32_t *ctrlupd_ack2, uint32_t *lp_ack);
 
+uint8_t yuquan_checked_preload(uint8_t profile);
 bool yuquan_preload_done(void);
 uint8_t yuquan_preload_done_u8(void);
 

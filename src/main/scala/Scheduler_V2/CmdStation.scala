@@ -92,6 +92,18 @@ object StationOrg extends Enumeration {
 }
 
 
+// Mutually exclusive outcomes, at most one event per bank handshake.
+object RlpEvent {
+  val names = Seq("same_row_override", "closed_row_override", "locality_reject",
+    "dependency_reject", "bypass_cap_reject", "conflict_reject", "open_row_reject")
+  def code(name: String): UInt = {
+    require(names.contains(name))
+    (names.indexOf(name) + 1).U(3.W)
+  }
+  val counters = names.map("rlp_" + _) ++ Seq("rlp_station_total", "rlp_station_demand", "rlp_station_pf")
+  def counts = Vec(counters.size, UInt(8.W))
+}
+
 // per bg station, with musked age matrix
 class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value, lWater: Int, hWater:Int, rlp: Boolean = false) extends Module with OSMCParameter {
   val bgNum = 1<<(BUNDLE_PARAM.BG_WIDTH + BUNDLE_PARAM.RANK_WIDTH)
@@ -108,8 +120,12 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     val pendingSameRowHit = Output(Vec(flowNum, Bool()))
     val low           = Bool()
     val high          = Bool()
+    val contended = Output(Vec(flowNum, Bool()))
+    val residence = Output(Vec(flowNum, UInt(32.W)))
     val VldentryNum   = UInt((log2Ceil(entNum)+1).W)
   })
+  val outcomes = IO(Output(Vec(flowNum, UInt(3.W))))
+  outcomes.foreach(_ := 0.U)
   val ageMatrix = Module(new AgeDetector(entNum, 1))
   val prevRow   = RegInit(VecInit.fill(flowNum)(0.U(ROW_WIDTH.W)))
   val vld = RegInit(VecInit.fill(entNum)(false.B))//cmdslot vld
@@ -125,6 +141,10 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
       case StationOrg.PerBa   => io.cmdDetect.valid & vld & (slot.row === detect.row) & (slot.col === detect.col)
     }
   }))//冲突检测逻辑
+  val perfTick = RegInit(0.U(32.W))
+  perfTick := perfTick + 1.U
+  val perfStart = Reg(Vec(entNum, UInt(32.W)))
+  io.residence.foreach(_ := 0.U)
   // cmd in
   val conflict = confOH.reduce(_|_)
   val hasEmpty = empty.reduce(_|_)
@@ -132,6 +152,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
   io.cmdIn.ready := !conflict && hasEmpty
   ageMatrix.io.enq := 0.U
   when(!conflict && hasEmpty && io.cmdIn.valid) {
+    perfStart(emptyPos) := perfTick
     cmdSlot(emptyPos) := io.cmdIn.bits
     vld(emptyPos) := true.B
     empty(emptyPos) := false.B
@@ -181,6 +202,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     io.pendingSameRowHit(i) := pendingRowHitVec(i).reduce(_|_)
   }
   for (i <- 0 until flowNum) {
+    io.contended(i) := io.cmdOut(i).fire && PopCount(vldFlow(i)) > 1.U
     io.cmdOut(i).valid := false.B
     io.cmdOut(i).bits  := DontCare
     when(io.grant & vldFlow(i).asUInt.orR) {
@@ -215,12 +237,26 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
         // One locality check per bank; if the oldest candidate fails, fall back.
         val promote = canMove && altOH.orR &&
           (open.valid || (altCount +& 1.U) >= PopCount(baseRow))
+        // A candidate is a dispatched bank with a prefetch baseline and at least
+        // one demand of the correct row class, before checking interlocks.
+        val demand = slots.map(j => live(j) && cmdSlot(j).pri === 3.U &&
+          ((cmdSlot(j).row === head.row) === open.valid)).reduce(_ || _)
+        when(io.cmdOut(i).fire && pf && demand) {
+          outcomes(i) := MuxCase(RlpEvent.code("locality_reject"), Seq(
+            promote -> Mux(open.valid, RlpEvent.code("same_row_override"), RlpEvent.code("closed_row_override")),
+            (live.asUInt & confOH.asUInt).orR -> RlpEvent.code("conflict_reject"),
+            (n(base) >= 2.U) -> RlpEvent.code("bypass_cap_reject"),
+            (open.valid && head.row =/= open.bits) -> RlpEvent.code("open_row_reject"),
+            !eligible.asUInt.orR -> RlpEvent.code("dependency_reject")
+          ))
+        }
         when(io.cmdOut(i).fire && promote) { n(base) := n(base) + 1.U }
         Mux(promote, alt, base)
       }
       io.cmdOut(i).valid := true.B
       io.cmdOut(i).bits  := cmdSlot(choose)
       when(io.cmdOut(i).fire) {
+        io.residence(i) := perfTick - perfStart(choose)
         age_deq(choose) := true.B
         vld(choose) := false.B
         vldFlow(i)(choose) := false.B

@@ -59,6 +59,7 @@ class CommandGen extends Module{
         val prePolicy      = Input(UInt(2.W))
         val pendingSameRowHit = Input(Bool())
         val openRowState   = Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W))
+        val perf = Output(new OpenMc.sim.BankPerfSample)
         val statis         = Output(new CmdGenStatis)
     })
 
@@ -117,6 +118,30 @@ class CommandGen extends Module{
     }.otherwise {
         clspage_timer := io.clspgTmInit
     }
+
+    // Classify once at the first unblocked row query, never again after refresh.
+    // The old request retires before a simultaneous replacement starts its timer.
+    val perfTick = RegInit(0.U(32.W))
+    perfTick := perfTick + 1.U
+    val perfStart = RegEnable(perfTick, curReq.io.enq.fire)
+    val perfRead = curReq.io.deq.bits.cmdtype === 1.U
+    val perfHit = rowState.valid && curReq.io.deq.bits.adr.row === rowState.row
+    val queried = RegInit(false.B)
+    val firstQuery = curReq.io.deq.valid && state === FSM.QUERY_ROW && !io.refCtrl.block && !queried
+    when(firstQuery) { queried := true.B }
+    when(curReq.io.enq.fire) { queried := false.B }
+    io.perf.readRowHit := firstQuery && perfRead && perfHit
+    io.perf.readRowClosed := firstQuery && perfRead && !rowState.valid
+    io.perf.readRowConflict := firstQuery && perfRead && rowState.valid && !perfHit
+    io.perf.writeRowHit := firstQuery && !perfRead && perfHit
+    io.perf.writeRowClosed := firstQuery && !perfRead && !rowState.valid
+    io.perf.writeRowConflict := firstQuery && !perfRead && rowState.valid && !perfHit
+    io.perf.readNeedAct := curReq.io.deq.valid && perfRead && io.arb.actResp
+    io.perf.readNeedPre := curReq.io.deq.valid && perfRead && io.arb.preResp
+    io.perf.readBankSamples := curReq.io.deq.fire && perfRead
+    io.perf.writeBankSamples := curReq.io.deq.fire && !perfRead
+    io.perf.readBankCycles := Mux(io.perf.readBankSamples, perfTick - perfStart, 0.U)
+    io.perf.writeBankCycles := Mux(io.perf.writeBankSamples, perfTick - perfStart, 0.U)
 
     // state transition logic
     switch(state) {

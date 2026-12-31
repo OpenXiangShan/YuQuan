@@ -221,6 +221,28 @@ extern "C" uint8_t yuquan_preload_done_u8(void) {
   return yuquan_preload_done() ? 1U : 0U;
 }
 
+#define RLP_STR_IMPL(x) #x
+#define RLP_STR(x) RLP_STR_IMPL(x)
+extern "C" uint8_t yuquan_checked_preload(uint8_t profile) {
+  static const bool checked = [profile]() {
+    const auto mode = profile & 3;
+#ifdef YUQUAN_RLP_EXPECT
+    if (profile != (4 + YUQUAN_RLP_EXPECT)) {
+      std::cerr << "[RLP] unexpected RTL profile " << unsigned(profile) << std::endl;
+      std::abort();
+    }
+    std::cout << "[RLP] verified ZhuJiang YuQuan mode=" RLP_STR(YUQUAN_RLP_EXPECT) << std::endl;
+#endif
+    std::cout << "[MEMORY-CONFIG] LLC=" << ((profile & 4) ? "ZhuJiang" : "OpenLLC")
+              << " DDR_BACKEND=YuQuan XS_RLP_QOS=" << (mode == 1 ? "1" : mode == 2 ? "tag" : "0")
+              << (mode == 1 ? " DEMAND_QOS=3 PF_QOS=2 L3_PF_QOS=1 MAX_BYPASS=2 ROW_TOLERANCE=1" : "")
+              << std::endl;
+    return true;
+  }();
+  (void)checked;
+  return yuquan_preload_done_u8();
+}
+
 extern "C" bool external_memory_backend_bind(uint64_t /*base_addr*/) {
   if (simMemory == nullptr) {
     std::cerr << "[YUQUAN] cannot bind RAM before simMemory initialization" << std::endl;

@@ -205,6 +205,7 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   val io = IO(new Bundle {
     val axi       = new YuQuanAxiIO
     val mcClk     = Input(Clock())
+    val channelPerf = Output(new ChannelPerfSample)
     val mcClkEn   = Input(Bool())
     val apbCtrl   = Input(new YuQuanApbCtrlIO)
     val apbPready = Output(Bool())
@@ -218,7 +219,9 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
     (0.U(4.W), 1.U(4.W), 2.U(4.W), 3.U(4.W), 4.U(4.W), 5.U(4.W), 6.U(4.W), 7.U(4.W), 8.U(4.W))
 
   private val mcReset = reset.asAsyncReset
-  private val mc      = Module(new mc_top)
+  private val mc      = Module(new mc_top(observe = true))
+  val events = IO(Output(RlpEvent.counts))
+  events := mc.events.get
   mc.io.clk          := io.mcClk
   mc.io.rst          := mcReset
   mc.io.mig_phy_done := true.B
@@ -248,6 +251,10 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   io.axi.b   <> bQ.io.deq
   arQ.io.enq <> io.axi.ar
   io.axi.r   <> rQ.io.deq
+
+  io.channelPerf := mc.io.channelPerf
+  io.channelPerf.idle := mc.io.channelPerf.idle && !awQ.io.deq.valid && !wQ.io.deq.valid &&
+    !bQ.io.deq.valid && !arQ.io.deq.valid && !rQ.io.deq.valid
 
   // Registered AW-before-W ordering counter in mcClk domain (avoids combinational awready -> wvalid)
   private val wAllowed = Wire(Bool())
@@ -406,10 +413,13 @@ class YuQuanDualChannel(
     val axi          = new YuQuanAxiIO
     val mcClk        = Input(Clock())
     val mcClkEn      = Output(Bool())
+    val channelPerf = Output(Vec(2, new ChannelPerfSample))
+    val physical = Output(new DfiCommandSample)
     val trainingOver = Output(Bool())
     val dfi          = Vec(2, new YuQuanDfiHostIO)
   })
 
+  val events = IO(Output(Vec(2, RlpEvent.counts)))
   private val axiChannelAddrBit = 6
 
   // Drop external address bit 6 (channel selector) before passing local address to mc_top.
@@ -484,9 +494,18 @@ class YuQuanDualChannel(
     channels.map(_.io.apbPrdata).reduce(_ & _),
     channels(0).io.apbPrdata
   )
+  io.channelPerf := VecInit(channels.map(_.io.channelPerf))
+  private val commands = Module(new DfiCommandObserver)
+  commands.io.mcEdge := mcClkEn
+  for (ch <- 0 until 2) {
+    commands.io.command(ch).valid := io.dfi(ch).req.cmdValid(1, 0)
+    commands.io.command(ch).kinds := io.dfi(ch).req.cmdKind(7, 0)
+  }
+  io.physical := commands.io.events
   io.trainingOver := RegNext(apbInit.io.done, false.B)
 
   channels.zipWithIndex.foreach { case (ch, idx) =>
+    events(idx) := ch.events
     ch.io.mcClk   := io.mcClk
     ch.io.mcClkEn := mcClkEn
     ch.io.apbCtrl := apbInit.io.ctrl

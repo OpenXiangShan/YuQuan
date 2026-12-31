@@ -43,6 +43,7 @@ trait RefreshMode{
 
 class Refresh extends Module with RefreshMode{
     val io = IO(new Bundle{
+        val prefetchIdle = Output(Bool())
         val CalDone = Flipped(Bool())
         val refCmdGen = Vec(1<<(BG_WIDTH+BANK_WIDTH+RANK_WIDTH), new RefCmdGenIO)
         val timeParam    = Flipped(new RefTime)
@@ -67,6 +68,8 @@ class Refresh extends Module with RefreshMode{
     
     val refPend = RegInit(0.U(5.W))
     val zqPend  = RegInit(false.B)
+
+    io.prefetchIdle := io.CalDone && state === REF_FSM.IDLE && refPend === 0.U && !zqPend
 
     // 统一的timer更新函数
     def updateTimer(timer: UInt, resetVal: UInt): UInt = {

@@ -27,6 +27,7 @@ import APB._
 
 //IO define
 class TOPIO extends Bundle with CacheConst{
+    val channelPerf = Output(new OpenMc.sim.ChannelPerfSample)
     // clock and reset
     val clk = Input(Clock())
     val rst = Input(AsyncReset())
@@ -43,7 +44,8 @@ class TOPIO extends Bundle with CacheConst{
     val mig_phy_done                = Flipped(Bool())
 }
 
-class mc_top extends RawModule {
+class mc_top(observe: Boolean = false) extends RawModule {
+    val events = Option.when(observe)(IO(Output(RlpEvent.counts)))
     val io = IO(new TOPIO())
     // APBSlvtop
     val apbslv = Module(new APBSlvtop)
@@ -64,6 +66,7 @@ class mc_top extends RawModule {
         val u_addr_map = Module(new AddrMap())
         val u_cache = Module(new CacheWraper())
         val u_scheduler = Module(new Scheduler())
+        events.foreach(_ := u_scheduler.events)
         val u_scg       = Module(new SCG_V3())
         val u_gwdb      = Module(new GWDB())
         //AXI system
@@ -113,6 +116,27 @@ class mc_top extends RawModule {
         u_scheduler.io.cmdInRead.cacheCmd        :<>= u_cache.io.RdCmd2AS  
         u_cache.io.dataFromAS       :<>= u_scg.io.Scg2CacheRddata
         
+        // Strict-idle observation only. No new stage/credit in the normal path.
+        val prefetchIdle = Module(new OpenMc.sim.McPrefetchIdleMonitor)
+        prefetchIdle.io.ar := io.ario.arvalid && io.ario.arready
+        prefetchIdle.io.rlast := io.rio.rvalid && io.rio.rready && io.rio.rlast
+        prefetchIdle.io.aw.valid := io.awio.awvalid && io.awio.awready
+        prefetchIdle.io.aw.bits := io.awio.awlen
+        prefetchIdle.io.physicalWrite := u_scg.io.globalWdata.ready
+        // Conservative MC-cycle guard also covers the DFI data pipeline and
+        // write-to-read/recovery timing. Only speculative permission is delayed.
+        prefetchIdle.io.recoveryCycles := apbslv.io.regio.scgio.WL +&
+            apbslv.io.regio.scgio.tphyWrlat +& apbslv.io.regio.scgio.tphyWrdata +&
+            apbslv.io.regio.scgio.tWR +& apbslv.io.regio.scgio.tWTRS +&
+            apbslv.io.regio.scgio.tWTRL +& 8.U
+        prefetchIdle.io.maintenanceIdle := u_scg.io.prefetchIdle &&
+            u_scheduler.io.SchedulerQueueIsEmpty && apbslv.io.regio.scgio.gen
+        prefetchIdle.io.bypass := apbslv.io.regio.filterio.mode === 0.U
+        io.channelPerf.banks := u_scg.io.bankPerf
+        io.channelPerf.scheduler := u_scheduler.io.perf
+        io.channelPerf.idle := prefetchIdle.io.idle
+        io.channelPerf.unsafe := prefetchIdle.io.unsafe
+
         //scg
         u_scg.io.dfi                 <> io.dfi
         u_scg.io.scgregio            <> apbslv.io.regio.scgio

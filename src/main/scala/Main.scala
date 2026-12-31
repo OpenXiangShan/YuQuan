@@ -20,7 +20,7 @@ import OpenMc.mc_top
 
 object test extends App {
   ChiselStage.emitSystemVerilogFile(
-    new mc_top,
+    new mc_top(),
     args = Array(
       "--target-dir", "build/",
       "--split-verilog"
@@ -42,6 +42,6 @@ object EmitRlpStation extends App {
 
 // Use the full controller so the AXI regression exercises the real queues.
 object EmitRlpController extends App {
-  ChiselStage.emitSystemVerilogFile(new mc_top, args = args,
+  ChiselStage.emitSystemVerilogFile(new mc_top(), args = args,
     firtoolOpts = Array("--disable-opt", "-strip-debug-info", "-disable-all-randomization"))
 }

@@ -41,13 +41,24 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
         val cacheCmd  = Decoupled(new SplitCmdIO(WcTokLen))
       })
     val cmdOut   = Vec(bgNum * baPerBg, Decoupled(new SchedulerSCGCmd(tokMax + 1)))
+    val perf = Output(new OpenMc.sim.SchedulerPerfSample)
     val SchedulerQueueIsEmpty = Bool()
     val scgOpenRowState = Flipped(Vec(allBankNum, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W))))
     val pendingSameRowHit = Output(Vec(allBankNum, Bool()))
   })
   val inAdapter = Module(new CmdDispatcher(fTokLen, cTokLen,WfTokLen, WcTokLen)).io
   val confCtrl  = Seq.fill(bgNum)(Module(new ConflictCtrl(gen = inAdapter.Cmd2Conf(0).bits.cloneType))).map(_.io)
-  val rdSt = Seq.fill(bgNum)(Module(new CmdStation(entNum = RdentNum, gen = new SplitCmdIO(confCtrl(0).cmdOut.bits.token.getWidth){val isRd = Bool()}, org, 3, 14, rlp = RlpQos.enabled))).map(_.io)
+  private val readStations = Seq.fill(bgNum)(Module(new CmdStation(entNum = RdentNum, gen = new SplitCmdIO(confCtrl(0).cmdOut.bits.token.getWidth){val isRd = Bool()}, org, 3, 14, rlp = RlpQos.enabled)))
+  val rdSt = readStations.map(_.io)
+  val events = IO(Output(RlpEvent.counts))
+  private val results = readStations.flatMap(_.outcomes.toSeq)
+  require(results.size < 256)
+  private val fired = rdSt.map(_.cmdIn)
+  events := VecInit(RlpEvent.names.map(name => PopCount(results.map(_ === RlpEvent.code(name)))) ++ Seq(
+    PopCount(fired.map(_.fire)),
+    PopCount(fired.map(c => c.fire && c.bits.pri === 3.U)),
+    PopCount(fired.map(c => c.fire && (c.bits.pri === 1.U || c.bits.pri === 2.U)))
+  ))
   val wrSt = Seq.fill(bgNum)(Module(new CmdStation(entNum = WrentNum, gen = confCtrl(0).cmdOut.bits.cloneType, org, 2, WrentNum))).map(_.io)
   val rwSwitch = Module(new RWSwitch(org)).io
 //------------------------------------------------------------
@@ -127,6 +138,18 @@ for(i <- 0 until bgNum){
   WriteVec(i) := wrSt(i).VldentryNum.orR
 }
 io.SchedulerQueueIsEmpty := !(ReadVec.asUInt.orR) & !(WriteVec.asUInt.orR) 
+  io.perf.readStationEnqueues := PopCount(rdSt.map(_.cmdIn.fire))
+  io.perf.readStationBlocked := PopCount(rdSt.map(s => s.cmdIn.valid && !s.cmdIn.ready))
+  io.perf.readStationFullBlocked := PopCount(rdSt.map(s =>
+    s.cmdIn.valid && !s.cmdIn.ready && s.VldentryNum === RdentNum.U))
+  io.perf.readStationNoGrant := PopCount(rdSt.map(s => s.VldentryNum.orR && !s.grant))
+  io.perf.readBankOutputBlocked := PopCount(rdSt.flatMap(_.cmdOut.map(c => c.valid && !c.ready)))
+  io.perf.readContendedDispatch := PopCount(rdSt.flatMap(_.contended.toSeq))
+  io.perf.schedulerEmptyCycles := io.SchedulerQueueIsEmpty
+  io.perf.readStationCycles := VecInit(rdSt.flatMap(_.residence.toSeq)).reduceTree(_ +& _)
+  io.perf.writeStationCycles := VecInit(wrSt.flatMap(_.residence.toSeq)).reduceTree(_ +& _)
+  io.perf.readStationSamples := PopCount(rdSt.flatMap(_.cmdOut.map(_.fire)))
+  io.perf.writeStationSamples := PopCount(wrSt.flatMap(_.cmdOut.map(_.fire)))
 dontTouch(io.SchedulerQueueIsEmpty)
 
 }

@@ -29,6 +29,7 @@ static void add(int token, int row, int col, int qos) {
 static void pop(int baseline, int rlp) {
     int want = ENABLED ? rlp : baseline;
     s.io_grant = 1; s.eval(); ++checks;
+    if ((!s.io_cmdOut_0_ready || !ENABLED) && s.outcomes_0) std::abort();
     if (!s.io_cmdOut_0_valid || s.io_cmdOut_0_bits_token != want) {
         std::fprintf(stderr, "check %d: expected %d got %d valid %d\n", checks, want,
                      s.io_cmdOut_0_bits_token, s.io_cmdOut_0_valid); std::exit(1);
@@ -40,6 +41,9 @@ struct Req { int id, bank, row, col, qos, skipped; };
 static void differential() {
     std::mt19937 rng(525076);
     std::vector<Req> q;
+    unsigned hist[8] = {};
+    const CData *events[] = {&s.outcomes_0, &s.outcomes_1, &s.outcomes_2, &s.outcomes_3};
+    const CData *contended[] = {&s.io_contended_0, &s.io_contended_1, &s.io_contended_2, &s.io_contended_3};
     int last[4] = {}, issued = 0, overrides = 0;
     init();
 #define PORTS(field) {&s.io_cmdOut_0_##field, &s.io_cmdOut_1_##field, &s.io_cmdOut_2_##field, &s.io_cmdOut_3_##field}
@@ -68,6 +72,10 @@ static void differential() {
                 if (q[i].row == last[b]) { base = i; break; }
             }
             if (*valid[b] != bool(s.io_grant && base>=0)) std::abort();
+            if ((!ENABLED || !*valid[b] || !*ready[b]) && *events[b]) std::abort();
+            int pending = 0;
+            for (const auto &req : q) pending += req.bank == b;
+            if (*contended[b] != bool(*valid[b] && *ready[b] && pending > 1)) std::abort();
             if (!*valid[b]) continue;
             const Req &p = q[base];
             int winner = base;
@@ -91,6 +99,13 @@ static void differential() {
                 std::exit(3);
             }
             if (*ready[b]) {
+                unsigned event = *events[b];
+                bool candidate = false;
+                for (auto &c:q) if (c.bank==b && c.qos==3 && (c.row==p.row)==bool(*opened[b])) candidate=true;
+                candidate &= ENABLED && (p.qos==1 || p.qos==2);
+                if (bool(event)!=candidate || (event==1 || event==2)!=(winner!=base)) std::abort();
+                if (winner!=base && event!=(*opened[b]?1:2)) std::abort();
+                ++hist[event];
                 if (winner!=base) { ++q[base].skipped; ++overrides; }
                 last[b]=q[winner].row; q.erase(q.begin()+winner); ++issued;
             }
@@ -98,6 +113,8 @@ static void differential() {
         if(s.io_cmdIn_ready && s.io_cmdIn_valid) q.push_back(a);
         tick();
     }
+    std::printf("events same=%u closed=%u locality=%u dep=%u cap=%u conflict=%u open=%u\n",
+                hist[1],hist[2],hist[3],hist[4],hist[5],hist[6],hist[7]);
     if (ENABLED && !overrides) std::abort();
     std::printf("PASS differential enabled=%d cycles=20000 issued=%d overrides=%d\n", ENABLED, issued, overrides);
 }
