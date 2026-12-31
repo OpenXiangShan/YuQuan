@@ -45,6 +45,7 @@ class SCG_V3 extends Module {
     val Scg2AxiRddata = Decoupled(new RdDataIO())
     val Scg2CacheRddata = Decoupled(new RdDataIO(TOKENBITS-1))
     val scgregio    = Flipped(new SCGRegIO)
+    val bankPerf = Output(Vec(all_bank_num, new OpenMc.sim.BankPerfSample))
     val SchedulerQueueIsEmpty = Flipped(Bool())
     val schedulerPendingSameRowHit = Flipped(Vec(all_bank_num, Bool()))
     val openRowState = Vec(all_bank_num, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W)))
@@ -78,6 +79,7 @@ class SCG_V3 extends Module {
 
   // cmdGen
   for (i <- 0 until cmdGen.length) {
+    io.bankPerf(i) := cmdGen(i).perf
     cmdGen(i).calDone := io.scgregio.gen & io.calDone 
     cmdGen(i).hint := io.hint(i)
     cmdGen(i).promoted := io.promoted

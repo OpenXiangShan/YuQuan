@@ -27,6 +27,7 @@ import APB._
 
 //IO define
 class TOPIO extends Bundle with CacheConst{
+    val channelPerf = Output(new OpenMc.sim.ChannelPerfSample)
     // clock and reset
     val bankPolicy = Input(Bool())
     val promoted = Flipped(Valid(UInt(8.W)))
@@ -160,6 +161,11 @@ class mc_top extends RawModule {
         u_scg.io.ordinaryPending := u_scheduler.io.ordinaryPending
         u_scheduler.io.parked := VecInit(u_scg.io.bankEvents.map(_.specOccupied))
         io.bankEvents := u_scg.io.bankEvents
+
+        io.channelPerf.banks := u_scg.io.bankPerf
+        io.channelPerf.scheduler := u_scheduler.io.perf
+        io.channelPerf.idle := prefetchIdle.io.idle
+        io.channelPerf.unsafe := prefetchIdle.io.unsafe
 
         //scg
         u_scg.io.dfi                 <> io.dfi

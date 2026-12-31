@@ -205,6 +205,7 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   val io = IO(new Bundle {
     val axi       = new YuQuanAxiIO
     val mcClk     = Input(Clock())
+    val channelPerf = Output(new ChannelPerfSample)
     val mcClkEn   = Input(Bool())
     val apbCtrl   = Input(new YuQuanApbCtrlIO)
     val apbPready = Output(Bool())
@@ -270,6 +271,10 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
 
   // Include all root-domain bridge queues: a gap at AXI ingress is not idle.
   io.prefetchIdle := mc.io.prefetchIdle && !awQ.io.deq.valid && !wQ.io.deq.valid &&
+    !bQ.io.deq.valid && !arQ.io.deq.valid && !rQ.io.deq.valid
+
+  io.channelPerf := mc.io.channelPerf
+  io.channelPerf.idle := mc.io.channelPerf.idle && !awQ.io.deq.valid && !wQ.io.deq.valid &&
     !bQ.io.deq.valid && !arQ.io.deq.valid && !rQ.io.deq.valid
 
   // Registered AW-before-W ordering counter in mcClk domain (avoids combinational awready -> wvalid)
@@ -430,6 +435,7 @@ class YuQuanDualChannel(
     val axi          = new YuQuanAxiIO
     val mcClk        = Input(Clock())
     val mcClkEn      = Output(Bool())
+    val channelPerf = Output(Vec(2, new ChannelPerfSample))
     val trainingOver = Output(Bool())
     val prefetchEnable = Input(Bool())
     val prefetchEvents = Output(new PrefetchEvents)
@@ -510,6 +516,7 @@ class YuQuanDualChannel(
     channels.map(_.io.apbPrdata).reduce(_ & _),
     channels(0).io.apbPrdata
   )
+  io.channelPerf := VecInit(channels.map(_.io.channelPerf))
   io.trainingOver := RegNext(apbInit.io.done, false.B)
 
   channels.zipWithIndex.foreach { case (ch, idx) =>
