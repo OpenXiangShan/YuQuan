@@ -128,6 +128,13 @@ for(i <- 0 until bgNum){
   WriteVec(i) := wrSt(i).VldentryNum.orR
 }
 io.SchedulerQueueIsEmpty := !(ReadVec.asUInt.orR) & !(WriteVec.asUInt.orR) 
+  io.perf.readStationEnqueues := PopCount(rdSt.map(_.cmdIn.fire))
+  io.perf.readStationBlocked := PopCount(rdSt.map(s => s.cmdIn.valid && !s.cmdIn.ready))
+  io.perf.readStationFullBlocked := PopCount(rdSt.map(s =>
+    s.cmdIn.valid && !s.cmdIn.ready && s.VldentryNum === RdentNum.U))
+  io.perf.readStationNoGrant := PopCount(rdSt.map(s => s.VldentryNum.orR && !s.grant))
+  io.perf.readBankOutputBlocked := PopCount(rdSt.flatMap(_.cmdOut.map(c => c.valid && !c.ready)))
+  io.perf.readContendedDispatch := PopCount(rdSt.flatMap(_.contended.toSeq))
   io.perf.schedulerEmptyCycles := io.SchedulerQueueIsEmpty
   io.perf.readStationCycles := VecInit(rdSt.flatMap(_.residence.toSeq)).reduceTree(_ +& _)
   io.perf.writeStationCycles := VecInit(wrSt.flatMap(_.residence.toSeq)).reduceTree(_ +& _)

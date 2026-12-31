@@ -108,6 +108,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     val pendingSameRowHit = Output(Vec(flowNum, Bool()))
     val low           = Bool()
     val high          = Bool()
+    val contended = Output(Vec(flowNum, Bool()))
     val residence = Output(Vec(flowNum, UInt(32.W)))
     val VldentryNum   = UInt((log2Ceil(entNum)+1).W)
   })
@@ -171,6 +172,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     io.pendingSameRowHit(i) := pendingRowHitVec(i).reduce(_|_)
   }
   for (i <- 0 until flowNum) {
+    io.contended(i) := io.cmdOut(i).fire && PopCount(vldFlow(i)) > 1.U
     io.cmdOut(i).valid := false.B
     io.cmdOut(i).bits  := DontCare
     when(io.grant & vldFlow(i).asUInt.orR) {

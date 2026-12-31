@@ -32,6 +32,13 @@ class SchedulerPerfSample extends Bundle {
   val writeStationCycles = UInt(40.W)
   val readStationSamples = UInt(8.W)
   val writeStationSamples = UInt(8.W)
+  // Count per station (bank group), except per-bank output stalls and dispatches.
+  val readStationEnqueues = UInt(8.W)
+  val readStationBlocked = UInt(8.W)
+  val readStationFullBlocked = UInt(8.W)
+  val readStationNoGrant = UInt(8.W)
+  val readBankOutputBlocked = UInt(8.W)
+  val readContendedDispatch = UInt(8.W)
   val schedulerEmptyCycles = Bool()
 }
 
