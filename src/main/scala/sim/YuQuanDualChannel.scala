@@ -205,6 +205,7 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   val io = IO(new Bundle {
     val axi       = new YuQuanAxiIO
     val mcClk     = Input(Clock())
+    val channelPerf = Output(new ChannelPerfSample)
     val mcClkEn   = Input(Bool())
     val apbCtrl   = Input(new YuQuanApbCtrlIO)
     val apbPready = Output(Bool())
@@ -248,6 +249,10 @@ private class YuQuanChannelBridge(bridgeFifoDepth: Int, wOrderCountW: Int) exten
   io.axi.b   <> bQ.io.deq
   arQ.io.enq <> io.axi.ar
   io.axi.r   <> rQ.io.deq
+
+  io.channelPerf := mc.io.channelPerf
+  io.channelPerf.idle := mc.io.channelPerf.idle && !awQ.io.deq.valid && !wQ.io.deq.valid &&
+    !bQ.io.deq.valid && !arQ.io.deq.valid && !rQ.io.deq.valid
 
   // Registered AW-before-W ordering counter in mcClk domain (avoids combinational awready -> wvalid)
   private val wAllowed = Wire(Bool())
@@ -406,6 +411,8 @@ class YuQuanDualChannel(
     val axi          = new YuQuanAxiIO
     val mcClk        = Input(Clock())
     val mcClkEn      = Output(Bool())
+    val channelPerf = Output(Vec(2, new ChannelPerfSample))
+    val physical = Output(new DfiCommandSample)
     val trainingOver = Output(Bool())
     val dfi          = Vec(2, new YuQuanDfiHostIO)
   })
@@ -484,6 +491,14 @@ class YuQuanDualChannel(
     channels.map(_.io.apbPrdata).reduce(_ & _),
     channels(0).io.apbPrdata
   )
+  io.channelPerf := VecInit(channels.map(_.io.channelPerf))
+  private val commands = Module(new DfiCommandObserver)
+  commands.io.mcEdge := mcClkEn
+  for (ch <- 0 until 2) {
+    commands.io.command(ch).valid := io.dfi(ch).req.cmdValid(1, 0)
+    commands.io.command(ch).kinds := io.dfi(ch).req.cmdKind(7, 0)
+  }
+  io.physical := commands.io.events
   io.trainingOver := RegNext(apbInit.io.done, false.B)
 
   channels.zipWithIndex.foreach { case (ch, idx) =>

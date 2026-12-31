@@ -41,6 +41,7 @@ class Scheduler(WrentNum:Int = BUNDLE_PARAM.WrSchedulerQueueDepth , RdentNum:Int
         val cacheCmd  = Decoupled(new SplitCmdIO(WcTokLen))
       })
     val cmdOut   = Vec(bgNum * baPerBg, Decoupled(new SchedulerSCGCmd(tokMax + 1)))
+    val perf = Output(new OpenMc.sim.SchedulerPerfSample)
     val SchedulerQueueIsEmpty = Bool()
     val scgOpenRowState = Flipped(Vec(allBankNum, Valid(UInt(BUNDLE_PARAM.ROW_WIDTH.W))))
     val pendingSameRowHit = Output(Vec(allBankNum, Bool()))
@@ -127,6 +128,11 @@ for(i <- 0 until bgNum){
   WriteVec(i) := wrSt(i).VldentryNum.orR
 }
 io.SchedulerQueueIsEmpty := !(ReadVec.asUInt.orR) & !(WriteVec.asUInt.orR) 
+  io.perf.schedulerEmptyCycles := io.SchedulerQueueIsEmpty
+  io.perf.readStationCycles := VecInit(rdSt.flatMap(_.residence.toSeq)).reduceTree(_ +& _)
+  io.perf.writeStationCycles := VecInit(wrSt.flatMap(_.residence.toSeq)).reduceTree(_ +& _)
+  io.perf.readStationSamples := PopCount(rdSt.flatMap(_.cmdOut.map(_.fire)))
+  io.perf.writeStationSamples := PopCount(wrSt.flatMap(_.cmdOut.map(_.fire)))
 dontTouch(io.SchedulerQueueIsEmpty)
 
 }

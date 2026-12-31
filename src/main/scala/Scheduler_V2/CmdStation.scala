@@ -108,6 +108,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
     val pendingSameRowHit = Output(Vec(flowNum, Bool()))
     val low           = Bool()
     val high          = Bool()
+    val residence = Output(Vec(flowNum, UInt(32.W)))
     val VldentryNum   = UInt((log2Ceil(entNum)+1).W)
   })
   val ageMatrix = Module(new AgeDetector(entNum, 1))
@@ -125,6 +126,10 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
       case StationOrg.PerBa   => io.cmdDetect.valid & vld & (slot.row === detect.row) & (slot.col === detect.col)
     }
   }))//冲突检测逻辑
+  val perfTick = RegInit(0.U(32.W))
+  perfTick := perfTick + 1.U
+  val perfStart = Reg(Vec(entNum, UInt(32.W)))
+  io.residence.foreach(_ := 0.U)
   // cmd in
   val conflict = confOH.reduce(_|_)
   val hasEmpty = empty.reduce(_|_)
@@ -132,6 +137,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
   io.cmdIn.ready := !conflict && hasEmpty
   ageMatrix.io.enq := 0.U
   when(!conflict && hasEmpty && io.cmdIn.valid) {
+    perfStart(emptyPos) := perfTick
     cmdSlot(emptyPos) := io.cmdIn.bits
     vld(emptyPos) := true.B
     empty(emptyPos) := false.B
@@ -180,6 +186,7 @@ class CmdStation[T <: SplitCmdIO](entNum:Int = 16, gen:T, org: StationOrg.Value,
       io.cmdOut(i).valid := true.B
       io.cmdOut(i).bits  := cmdSlot(choose)
       when(io.cmdOut(i).fire) {
+        io.residence(i) := perfTick - perfStart(choose)
         age_deq(choose) := true.B
         vld(choose) := false.B
         vldFlow(i)(choose) := false.B
